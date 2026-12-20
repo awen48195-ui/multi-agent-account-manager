@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-login"
+description = "Enables the qiang_login command without any pre-configured scope."
+commands.allow = ["qiang_login"]
+
+[[permission]]
+identifier = "deny-qiang-login"
+description = "Denies the qiang_login command without any pre-configured scope."
+commands.deny = ["qiang_login"]
