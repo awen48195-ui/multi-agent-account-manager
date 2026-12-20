@@ -15,6 +15,13 @@
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; object-src 'self' data: blob:; worker-src 'self' blob:; connect-src ipc: http://ipc.localhost https://ipc.localhost http://tauri.localhost https://tauri.localhost"
     }
   },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["qiangai"]
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "shortDescription": "QiangAI 原生 Muse 号池",

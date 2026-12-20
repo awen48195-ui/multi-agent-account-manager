@@ -206,7 +206,7 @@ async fn qiang_open_admin(
 
   #[cfg(windows)]
   let builder = builder.additional_browser_args(
-    platform::windows_manager_webview_args(false),
+    &platform::windows_manager_webview_args(false),
   );
 
   let win = builder.build().map_err(|e| format!("打开管理窗口失败：{e}"))?;
@@ -3616,6 +3616,51 @@ where
   None
 }
 
+/// 从 `qiangai://open/<短ID>` 提取号 ID（与服务端 accounts.json 的 id 一致）。
+#[cfg(desktop)]
+fn extract_qiang_open_arg<I, S>(args: I) -> Option<String>
+where
+  I: IntoIterator<Item = S>,
+  S: AsRef<str>,
+{
+  for arg in args {
+    let s = arg.as_ref().trim();
+    if let Some(rest) = s.strip_prefix("qiangai://open/") {
+      let id = rest
+        .trim_end_matches('/')
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+      if !id.is_empty() {
+        return Some(id.to_string());
+      }
+    }
+  }
+  None
+}
+
+/// 网页「原生」按钮唤起：短 ID 还原为导入时的 uuid5，然后切换并打开该号原生窗口。
+#[cfg(desktop)]
+fn qiang_open_from_deeplink(app: &tauri::AppHandle, short_id: &str) {
+  let clean = short_id.trim().trim_end_matches('/');
+  if clean.is_empty() {
+    return;
+  }
+  let uuid = uuid::Uuid::new_v5(
+    &uuid::Uuid::NAMESPACE_DNS,
+    format!("muse:{clean}").as_bytes(),
+  )
+  .to_string();
+  if let Some(mgr) = app.try_state::<Arc<SessionManager>>() {
+    let mgr = Arc::clone(mgr);
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+      let _ = mgr.switch_account(&app_handle, "muse", &uuid).await;
+    });
+  }
+}
+
 #[cfg(desktop)]
 fn try_forward_cue_callback_from_cli() -> bool {
   use std::io::{Read, Write};
@@ -3676,6 +3721,10 @@ pub fn run() {
 
   #[cfg(desktop)]
   let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    // 网页「原生」按钮唤起：qiangai://open/<短ID>（应用已运行时走这里）。
+    if let Some(open_id) = extract_qiang_open_arg(args.iter().map(|s| s.as_str())) {
+      qiang_open_from_deeplink(app, &open_id);
+    }
     if let Some(cb_url) = extract_cue_callback_arg(args.iter().map(|s| s.as_str())) {
       if let Some(mgr) = app.try_state::<Arc<SessionManager>>() {
         let mgr_cb = Arc::clone(&mgr);
@@ -4036,6 +4085,19 @@ pub fn run() {
       tauri::async_runtime::spawn(async move {
         mgr_for_boot.run_startup_tasks(&app_for_boot).await;
       });
+
+      // 网页「原生」按钮冷启动：应用未运行时点深链，argv 里带 qiangai://open/<短ID>。
+      // 延迟到启动任务完成后再打开，确保号已加载。
+      #[cfg(desktop)]
+      {
+        if let Some(open_id) = extract_qiang_open_arg(std::env::args().skip(1)) {
+          let app_handle = app.handle().clone();
+          tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            qiang_open_from_deeplink(&app_handle, &open_id);
+          });
+        }
+      }
 
       Ok(())
     })
