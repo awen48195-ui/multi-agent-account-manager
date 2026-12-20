@@ -125,36 +125,60 @@ function visibleAccounts(): LocalAccount[] {
   return state.accounts.filter((a) => a.providerId === "muse" && names.has(a.alias));
 }
 
+let searchQuery = "";
+
 function renderPool(): void {
   const list = visibleAccounts();
-  const actions = `
-    <button class="btn secondary" id="sync-btn" ${state.busy ? "disabled" : ""}>${state.busy ? "同步中…" : "重新同步"}</button>
-    <button class="btn ghost" id="logout-btn">退出</button>`;
+  app.className = "app pool-app";
   app.innerHTML = `
-    <div class="shell">
-      ${topbar(actions)}
-      <div class="card summary">
-        <div>
-          <strong>${esc(state.user?.name || state.username)}</strong>
-          <div class="meta">${esc(state.user?.username || "")} · ${state.user?.role === "admin" ? "管理员" : "成员"} · 动态分配，不限制数量</div>
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="sidebar-title">
+            <span class="t">原生号池 · ${list.length}</span>
+            <span class="u">${esc(state.user?.name || state.username)}</span>
+          </div>
+          <input class="search" id="acct-search" type="text" placeholder="搜索号名 / 邮箱" autocomplete="off" value="${esc(searchQuery)}" />
         </div>
-        <div class="meta">已分配 ${list.length} 个号</div>
-      </div>
-      ${state.error ? `<div class="card empty" style="color:var(--danger)">${esc(state.error)}</div>` : ""}
-      ${list.length ? `
-        <div class="grid">
-          ${list.map((a) => `
-            <div class="card account" data-uuid="${esc(a.uuid)}">
-              <div class="head">
-                <div class="name">${esc(a.alias)}</div>
-                <span class="badge ${a.authState === "authenticated" ? "" : "off"}">${a.authState === "authenticated" ? "已登录" : "待登录"}</span>
+        <div class="acct-list" id="acct-list">
+          ${state.error ? `<div class="empty" style="color:var(--danger);padding:18px">${esc(state.error)}</div>` : ""}
+          ${list.length ? list.map((a) => `
+            <div class="acct-row" data-uuid="${esc(a.uuid)}" data-key="${esc((a.alias + " " + a.uuid).toLowerCase())}">
+              <div class="avatar">${esc((a.alias || "M").slice(0, 1).toUpperCase())}</div>
+              <div class="acct-main">
+                <div class="acct-l1">
+                  <span class="acct-name">${esc(a.alias)}</span>
+                  <span class="dot ${a.authState === "authenticated" ? "" : "off"}" title="${a.authState === "authenticated" ? "已登录" : "待登录"}"></span>
+                </div>
+                <div class="acct-l2">${esc(a.uuid)}</div>
+                <div class="acct-l3">点击打开原生 Muse →</div>
               </div>
-              <div class="line">UUID ${esc(a.uuid)}</div>
-              <div class="line">代理 ${esc(a.proxyUrl || "直连")}</div>
-              <div class="open">点击打开原生 Muse →</div>
-            </div>`).join("")}
-        </div>` : `<div class="card empty">当前没有分配给你的 Muse 号。让管理员在 qiang-ai「分配原生号」里分配。</div>`}
+            </div>`).join("") : `<div class="empty" style="padding:24px 12px">当前没有分配给你的 Muse 号。让管理员在 qiang-ai「分配原生号」里分配。</div>`}
+        </div>
+        <div class="sidebar-foot">
+          <button class="btn secondary" id="sync-btn" ${state.busy ? "disabled" : ""}>${state.busy ? "同步中…" : "重新同步"}</button>
+          <button class="btn ghost" id="logout-btn">退出</button>
+        </div>
+      </aside>
+      <section class="stage">
+        <div class="stage-inner">
+          <div class="big">🖥️</div>
+          <h2>点击左侧账号打开原生 Muse</h2>
+          <p>独立原生窗口，画质与操作和叠号器一致。可同时打开多个号，每个号独立登录态。</p>
+        </div>
+      </section>
     </div>`;
+
+  const searchEl = document.querySelector<HTMLInputElement>("#acct-search");
+  if (searchEl) {
+    searchEl.addEventListener("input", () => {
+      searchQuery = searchEl.value;
+      const q = searchQuery.trim().toLowerCase();
+      document.querySelectorAll<HTMLElement>(".acct-row").forEach((row) => {
+        row.style.display = !q || (row.dataset.key || "").includes(q) ? "" : "none";
+      });
+    });
+  }
 
   document.querySelector("#sync-btn")?.addEventListener("click", () => {
     void syncAccounts();
@@ -165,9 +189,10 @@ function renderPool(): void {
     state.assigned = [];
     state.accounts = [];
     state.error = "";
+    app.className = "app";
     renderLogin();
   });
-  document.querySelectorAll<HTMLElement>(".account").forEach((node) => {
+  document.querySelectorAll<HTMLElement>(".acct-row").forEach((node) => {
     node.addEventListener("click", async () => {
       const uuid = node.dataset.uuid || "";
       node.style.pointerEvents = "none";
