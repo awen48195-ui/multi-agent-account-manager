@@ -2284,6 +2284,18 @@ impl SessionManager {
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
     let gs = app.global_shortcut();
+    // Ctrl+Shift+Q：从原生 Muse 窗口一键返回 QiangAI 工作台（脱困快捷键）
+    let _ = gs.on_shortcut("CommandOrControl+Shift+Q", |app_cb, _hotkey, event| {
+      if event.state == ShortcutState::Pressed {
+        if let Some(mgr) = app_cb.try_state::<Arc<SessionManager>>() {
+          let mgr = (*mgr).clone();
+          let app = app_cb.clone();
+          tauri::async_runtime::spawn(async move {
+            let _ = mgr.back_to_workbench(&app).await;
+          });
+        }
+      }
+    });
     let _ = gs.on_shortcut("CommandOrControl+Shift+Escape", |app_cb, _hotkey, event| {
       if event.state == ShortcutState::Pressed {
         crate::desktop_tools::trigger_emergency_stop();
@@ -3522,6 +3534,24 @@ impl SessionManager {
         }
       }
     }
+  }
+
+  /// 收起所有原生 Muse 窗口（前台号 + 平铺号），回到 QiangAI 工作台。
+  /// 供「返回工作台」按钮与 Ctrl+Shift+Q 脱困快捷键调用。
+  #[cfg(desktop)]
+  pub async fn back_to_workbench(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
+    let next_seq = self.current_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+      let mut locked = self.inner.lock().await;
+      self.hide_foreground_slot(app, next_seq, &mut locked).await;
+    }
+    // 清掉平铺模式（extra webviews）
+    self.set_extra_desktop_webviews(app, Vec::new(), true).await?;
+    if let Some(mgr_wv) = app.get_webview("manager") {
+      mgr_wv.set_focus().ok();
+      platform::raise_desktop_webview_to_front(&mgr_wv);
+    }
+    Ok(())
   }
 
   async fn hide_foreground_slot(&self, app: &AppHandle, next_seq: u64, locked: &mut InnerState) {
