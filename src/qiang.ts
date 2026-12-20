@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 type QiangUser = { name: string; username: string; role: string };
 type QiangLoginResult = { user: QiangUser };
@@ -13,6 +14,7 @@ type Win = {
   quota: any; email: string; note: string; proxy: string; tz: string;
   // 从本地号包补全的展示字段
   alias?: string; ip?: string; quotaFull?: string;
+  exitLine?: string; exitIp?: string; exitLabel?: string;
 };
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -68,7 +70,6 @@ function topbar(actions: string, controls: string): string {
 function topActions(): string {
   return `<button class="btn ghost" id="back-btn">← 返回工作台</button>
     <button class="btn ghost" id="refresh-btn">刷新</button>
-    ${state.user?.role === "admin" ? `<button class="btn secondary" id="open-admin-btn">上号管理 ↗</button>` : ""}
     <button class="btn ghost" id="dl-bundle">下载原生号包</button>
     <button class="btn ghost" id="logout-btn">退出</button>
     <button class="btn ghost" id="help-btn">使用说明</button>`;
@@ -169,16 +170,17 @@ function enrichWindow(w: Win): Win {
   const detail = state.bundleDetail.get(String(w.id)) || {};
   // 编号：优先号包 alias（号1/号2…），其次 bundle note/name，最后窗口名
   const alias = acc?.alias || detail.note || detail.name || (assigned as any)?.name || w.label || w.name || w.id;
-  // 出口 IP：bundle.proxy 优先，其次号包 proxyUrl 解析，最后窗口 proxy
-  let ip = w.proxy || detail.proxy || "";
-  const proxyUrl = acc?.proxyUrl;
-  if ((!ip || ip === "叠号原生号") && proxyUrl) {
+  // 出口：服务端已按上号时选的线路返回 exitIp/exitLabel，优先展示真实出口；
+  // 老号包没有这些字段时，才退回解析代理地址（那是中继入口，不是真实出口）。
+  const exitLine = String(detail.exitLine || w.exitLine || "");
+  const exitIp = String(detail.exitIp || w.exitIp || "");
+  const exitLabel = String(detail.exitLabel || w.exitLabel || "");
+  let ip = exitIp;
+  if (!ip) {
+    const raw = w.proxy || detail.proxy || "";
+    const proxyUrl = acc?.proxyUrl || raw;
     const m = proxyUrl.match(/@([^:/]+):(\d+)/) || proxyUrl.match(/:\/\/([^:/]+):(\d+)/);
-    if (m) ip = `${m[1]}:${m[2]}`;
-  }
-  if (ip && ip.includes("://")) {
-    const m = ip.match(/@([^:/]+):(\d+)/) || ip.match(/:\/\/([^:/]+):(\d+)/);
-    if (m) ip = `${m[1]}:${m[2]}`;
+    ip = m ? `${m[1]}:${m[2]}` : "";
   }
   // 邮箱：bundle 优先，其次窗口/分配
   const email = detail.email || w.email || assigned?.email || "";
@@ -188,7 +190,7 @@ function enrichWindow(w: Win): Win {
     const a = acc as any;
     quota = a.quotaText || a.quotaDetail || a.quotaPercent || null;
   }
-  return { ...w, alias, ip, email, quota, label: alias, name: alias };
+  return { ...w, alias, ip, exitLine, exitIp, exitLabel, email, quota, label: alias, name: alias };
 }
 function sortByQuota(wins: Win[]): Win[] {
   const score = (w: Win) => {
@@ -201,8 +203,9 @@ function sortByQuota(wins: Win[]): Win[] {
 }
 
 function tabsHtml(): string {
-  // 账号池已常驻左侧栏，不再单独做一个 tab（避免右侧重复面板）
+  // 保留「账号池」tab 与左侧常驻板块；右侧只留空，避免重复面板
   const tabs: [string, string][] = [
+    ["pool", "账号池"],
     ["overview", "多屏工作室"],
     ["add", "添加新账号"],
     ["assign", "分配原生号"],
@@ -219,7 +222,7 @@ function sidebarHtml(): string {
       <div class="avatar">${esc((w.alias || w.label || w.name || "号").slice(0, 2))}</div>
       <div class="acct-main">
         <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.alias || w.label || w.name)}</div>
-        <div class="acct-meta">${quotaText(w.quota)}<br>${esc(w.email || "无邮箱")}${w.ip ? `<br>出口 ${esc(w.ip)}` : ""}</div>
+        <div class="acct-meta">${quotaText(w.quota)}<br>${esc(w.email || "无邮箱")}${w.ip ? `<br>出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : ""}</div>
       </div>
     </div>`).join("");
   return `<aside class="sidebar">
@@ -260,30 +263,21 @@ function renderOverview(wins: Win[]): string {
   return `<div class="toolbar">${exit}</div>`;
 }
 
+/* 账号池在左侧常驻；右侧不再重复渲染账号列表（用户要求只保留左侧板块）。 */
 function renderPool(): string {
-  const wins = state.windows;
-  if (!wins.length) return `<div class="panel"><h3>账号池</h3><div class="hint">暂无分配号。让管理员分配，或点左侧「刷新」。</div></div>`;
-  return `<div class="panel"><h3>账号池 · ${wins.length} 个号</h3>
-    ${wins.map(w => `<div class="acct-row">
-      <div class="avatar">${esc((w.alias || w.label || w.name || "号").slice(0, 2))}</div>
-      <div class="acct-main"><div class="acct-name">${esc(w.alias || w.label || w.name)}</div>
-        <div class="acct-meta">${esc(w.email || "无邮箱")} · ${quotaText(w.quota)}${w.ip ? ` · 出口 ${esc(w.ip)}` : ""} · ${w.running ? "在线" : "离线"}</div>
-        <button class="btn secondary" style="margin-top:8px;padding:6px 10px;font-size:12px" data-native="${esc(w.id)}">原生打开</button>
-      </div>
-    </div>`).join("")}
-  </div>`;
+  return "";
 }
 
-/* 已知出口（服务端无 proxy-options 接口时的兜底；与网页版一致） */
+/* 出口线路 key 与生产 /api/muse/egress、/api/muse/hub-create 一致 */
 const DEFAULT_PROXY_OPTIONS = [
-  { value: "64.83.11.178", label: "主IP（洛杉矶）· 64.83.11.178" },
-  { value: "192.204.85.28:7085", label: "出口A（拉斯维加斯）· 192.204.85.28:7085" },
-  { value: "64.32.186.25:7085", label: "出口B（洛杉矶）· 64.32.186.25:7085" },
+  { value: "ip1", label: "主IP（洛杉矶）· 64.83.11.178" },
+  { value: "ipa", label: "出口A（拉斯维加斯）· 192.204.85.28:7085" },
+  { value: "ipb", label: "出口B（洛杉矶）· 64.32.186.25:7085" },
 ];
 
 function renderAdd(): string {
   return `<div class="panel"><h3>添加新账号</h3>
-    <p class="hint">选好出口 IP，直接创建窗口并弹出 Muse 登录页；登录完成后回到「多屏工作室」刷新即可看到这个号。</p>
+    <p class="hint">选好出口 IP 后，登录与该号后续使用都走同一条线路；创建后会弹出 Muse 登录页，登录完成回到「多屏工作室」刷新。</p>
     <form id="add-form">
       <div class="form-grid">
         <div class="field"><label>备注 / 号名</label><input id="new-name" required placeholder="如 号11" /></div>
@@ -319,10 +313,9 @@ async function bindWorkbench(): Promise<void> {
     });
   });
   document.querySelector("#back-btn")?.addEventListener("click", () => void backToWorkbench());
-  document.querySelector("#open-admin-btn")?.addEventListener("click", () => void openAdmin());
   document.querySelector("#refresh-btn")?.addEventListener("click", () => void refreshWindows());
   document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
-  document.querySelector("#help-btn")?.addEventListener("click", () => toast("多屏工作室点画面切原生号；Ctrl+Shift+Q 返回；上号/分配在 qiang-ai 网页端操作，点号会唤起本客户端"));
+  document.querySelector("#help-btn")?.addEventListener("click", () => toast("上号/分配在 QiangAI 网页端「叠号」里操作，点「上号管理 → 原生池」唤起本客户端；多屏工作室点画面切号，Ctrl+Shift+Q 返回"));
   document.querySelector("#logout-btn")?.addEventListener("click", () => {
     // 先同步清掉内存会话，避免异步 backToWorkbench 结束后又把工作台渲染回来。
     void invoke("qiang_logout").catch(() => undefined);
@@ -367,11 +360,11 @@ async function bindWorkbench(): Promise<void> {
     ev.preventDefault();
     const name = (document.querySelector<HTMLInputElement>("#new-name")?.value || "").trim();
     const email = (document.querySelector<HTMLInputElement>("#new-email")?.value || "").trim();
-    const ip = (document.querySelector<HTMLSelectElement>("#new-ip")?.value || "").trim();
+    const ip = (document.querySelector<HTMLSelectElement>("#new-ip")?.value || "ip1").trim();
     if (!name) return;
     try {
-      await api("/api/muse/accounts", "POST", { name, email, proxy: ip });
-      toast("已创建，登录页请在网页端上号管理里完成登录");
+      await api("/api/muse/hub-create", "POST", { name, email, ip });
+      toast("已创建并弹出登录页；该号登录与使用都走所选出口");
       addForm.reset();
       void refreshWindows();
     } catch (e) { toast(`创建失败：${String(e)}`); }
@@ -409,12 +402,6 @@ async function downloadBundle(): Promise<void> {
   } catch (e) {
     toast(`下载失败：${String(e)}`);
   }
-}
-
-/* 打开 qiang-ai 网页上号管理后台（复用登录会话），跳转去上号/分配 */
-async function openAdmin(): Promise<void> {
-  try { await invoke("qiang_open_admin"); }
-  catch (e) { toast(`打开上号管理失败：${String(e)}`); }
 }
 
 /* 进入总览时自动平铺：首次进入或刷新后，若尚未平铺则平铺原生画面 */
@@ -527,6 +514,16 @@ async function syncAccounts(): Promise<void> {
     renderLogin();
   }
 }
+
+// QiangAI 网页「上号管理 → 原生池」深链唤起：回到多屏工作室并自动平铺
+void listen("qiang://pool", () => {
+  if (!state.user) return;
+  state.tab = "overview";
+  state.activeId = "";
+  state.tiled = false;
+  renderWorkbench();
+  void ensureAutoTile();
+});
 
 // 启动
 if (state.user) renderWorkbench(); else renderLogin();
