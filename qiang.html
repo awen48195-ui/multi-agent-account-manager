@@ -29,12 +29,15 @@
       .app { height: 100%; }
       .shell { display: flex; flex-direction: column; height: 100%; }
 
-      /* 顶栏：高度与原生窗口 top offset 对齐，避免被盖住 */
+      /* 顶栏两行：原生窗口从顶栏下方开始铺，盖不住 tab / 分屏控件 */
       .topbar {
-        display: flex; align-items: center; justify-content: space-between; gap: 12px;
-        height: 52px; flex: 0 0 52px; padding: 0 16px;
+        flex: 0 0 96px; height: 96px; padding: 0 16px;
         background: var(--panel); border-bottom: 1px solid var(--border);
+        display: flex; flex-direction: column; justify-content: center; gap: 4px;
       }
+      .top-row, .ctrl-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      .top-row { height: 42px; }
+      .ctrl-row { height: 42px; border-top: 1px solid var(--border); padding-top: 4px; }
       .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
       .logo {
         width: 32px; height: 32px; border-radius: 9px;
@@ -44,6 +47,11 @@
       .brand h1 { font-size: 15px; margin: 0; white-space: nowrap; }
       .brand p { margin: 1px 0 0; color: var(--muted); font-size: 10px; white-space: nowrap; }
       .actions { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; }
+      .actions .btn { padding: 7px 11px; font-size: 12px; }
+      .ctrl-row .tabs { margin-bottom: 0; }
+      .ctrl-row .tab { padding: 7px 13px; font-size: 12px; }
+      .ctrl-row .toolbar { margin-bottom: 0; }
+      .ctrl-row .seg button { padding: 6px 11px; font-size: 11px; }
 
       /* 两板块：左侧账号列表 + 右侧内容/原生窗口 */
       .body { display: flex; flex: 1; min-height: 0; }
