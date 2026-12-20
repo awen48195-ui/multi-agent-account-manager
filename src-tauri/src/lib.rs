@@ -47,7 +47,7 @@ use sync_bundle::{
 };
 #[cfg(desktop)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State};
 use updater::{InstallUpdateOutcome, InstallUpdateRequest, UpdateCheckResult};
 
@@ -56,6 +56,112 @@ static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(desktop)]
 static MANAGER_UI_MOUNTED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Default)]
+struct QiangSessionState {
+  base_url: Mutex<Option<String>>,
+  cookie: Mutex<Option<String>>,
+}
+
+fn qiang_http_error(status: reqwest::StatusCode, body: &str) -> String {
+  let detail = serde_json::from_str::<serde_json::Value>(body)
+    .ok()
+    .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+    .unwrap_or_else(|| body.trim().chars().take(240).collect());
+  if detail.is_empty() {
+    format!("QiangAI 返回 {status}")
+  } else {
+    detail
+  }
+}
+
+#[tauri::command]
+async fn qiang_login(
+  state: State<'_, Arc<QiangSessionState>>,
+  server_url: String,
+  username: String,
+  password: String,
+) -> Result<serde_json::Value, String> {
+  let base = server_url.trim().trim_end_matches('/').to_string();
+  if !base.starts_with("http://") && !base.starts_with("https://") {
+    return Err("QiangAI 地址必须以 http:// 或 https:// 开头".to_string());
+  }
+  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let response = client
+    .post(format!("{base}/api/login"))
+    .json(&serde_json::json!({ "username": username, "password": password }))
+    .send()
+    .await
+    .map_err(|e| format!("连接 QiangAI 失败：{e}"))?;
+  let status = response.status();
+  let session_cookie = response
+    .headers()
+    .get_all(reqwest::header::SET_COOKIE)
+    .iter()
+    .filter_map(|v| v.to_str().ok())
+    .filter_map(|raw| {
+      let first = raw.split(';').next().unwrap_or("").trim();
+      first.strip_prefix("viora_session=").map(|token| format!("viora_session={token}"))
+    })
+    .next();
+  let body = response.text().await.map_err(|e| e.to_string())?;
+  if !status.is_success() {
+    return Err(qiang_http_error(status, &body));
+  }
+  let session_cookie = session_cookie.ok_or_else(|| "QiangAI 登录未返回会话 Cookie".to_string())?;
+  let value: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+  let user = value.get("user").cloned().unwrap_or(serde_json::Value::Null);
+  *state.base_url.lock().unwrap() = Some(base);
+  *state.cookie.lock().unwrap() = Some(session_cookie);
+  Ok(serde_json::json!({ "user": user }))
+}
+
+#[tauri::command]
+async fn qiang_fetch_accounts(
+  state: State<'_, Arc<QiangSessionState>>,
+) -> Result<serde_json::Value, String> {
+  let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
+  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let response = client
+    .get(format!("{base}/api/muse/desktop-client-accounts"))
+    .header(reqwest::header::COOKIE, cookie)
+    .send()
+    .await
+    .map_err(|e| format!("读取分配失败：{e}"))?;
+  let status = response.status();
+  let body = response.text().await.map_err(|e| e.to_string())?;
+  if !status.is_success() {
+    return Err(qiang_http_error(status, &body));
+  }
+  serde_json::from_str(&body).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn qiang_fetch_bundle(state: State<'_, Arc<QiangSessionState>>) -> Result<String, String> {
+  let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
+  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let response = client
+    .get(format!("{base}/api/muse/desktop-bundle.maam"))
+    .header(reqwest::header::COOKIE, cookie)
+    .send()
+    .await
+    .map_err(|e| format!("下载原生号包失败：{e}"))?;
+  let status = response.status();
+  let body = response.text().await.map_err(|e| e.to_string())?;
+  if !status.is_success() {
+    return Err(qiang_http_error(status, &body));
+  }
+  Ok(body)
+}
+
+#[tauri::command]
+async fn qiang_logout(state: State<'_, Arc<QiangSessionState>>) -> Result<(), String> {
+  *state.base_url.lock().unwrap() = None;
+  *state.cookie.lock().unwrap() = None;
+  Ok(())
+}
 
 #[cfg(desktop)]
 struct TrayItems {
@@ -3532,6 +3638,7 @@ pub fn run() {
       let app_data_dir = app.path().app_data_dir()?;
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
+      app.manage(Arc::new(QiangSessionState::default()));
 
       #[cfg(desktop)]
       {
@@ -3607,7 +3714,7 @@ pub fn run() {
 
         let build_manager_wv = |#[allow(unused_variables)] sw_mode: bool| {
           let builder =
-            tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("index.html".into()))
+            tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("qiang.html".into()))
               .disable_drag_drop_handler()
               .on_navigation(|url| {
                 url.as_str() == "about:blank"
@@ -3708,7 +3815,7 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&safe_dir);
             let safe_args = platform::windows_manager_webview_args(true);
             let safe_builder =
-              tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("index.html".into()))
+              tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("qiang.html".into()))
                 .disable_drag_drop_handler()
                 .data_directory(safe_dir)
                 .additional_browser_args(&safe_args)
@@ -3790,7 +3897,7 @@ pub fn run() {
         let mobile_wv = tauri::WebviewWindowBuilder::new(
           app,
           "manager",
-          tauri::WebviewUrl::App("index.html".into()),
+          tauri::WebviewUrl::App("qiang.html".into()),
         )
         .build()?;
         #[cfg(target_os = "ios")]
@@ -3854,6 +3961,10 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      qiang_login,
+      qiang_fetch_accounts,
+      qiang_fetch_bundle,
+      qiang_logout,
       get_manager_state,
       select_provider,
       add_account,
