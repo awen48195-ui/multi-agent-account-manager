@@ -3783,6 +3783,36 @@ where
   None
 }
 
+/// QiangAI 网页「上号管理 → 原生池」唤起：`qiangai://pool`。
+#[cfg(desktop)]
+fn extract_qiang_pool_arg<I, S>(args: I) -> bool
+where
+  I: IntoIterator<Item = S>,
+  S: AsRef<str>,
+{
+  for arg in args {
+    let s = arg.as_ref().trim();
+    if s == "qiangai://pool" || s.starts_with("qiangai://pool/") || s.starts_with("qiangai://pool?") {
+      return true;
+    }
+  }
+  false
+}
+
+/// 收到 pool 深链：收起原生窗口、回到多屏工作室，并通知前端自动平铺。
+#[cfg(desktop)]
+fn qiang_pool_from_deeplink(app: &tauri::AppHandle) {
+  if let Some(mgr) = app.try_state::<Arc<SessionManager>>() {
+    let mgr = (*mgr).clone();
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+      let _ = mgr.back_to_workbench(&app_handle).await;
+    });
+  }
+  use tauri::Emitter;
+  let _ = app.emit_to("main", "qiang://pool", ());
+}
+
 /// 网页「原生」按钮唤起：短 ID 还原为导入时的 uuid5，然后切换并打开该号原生窗口。
 #[cfg(desktop)]
 fn qiang_open_from_deeplink(app: &tauri::AppHandle, short_id: &str) {
@@ -3864,6 +3894,10 @@ pub fn run() {
 
   #[cfg(desktop)]
   let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    // QiangAI 网页「上号管理 → 原生池」：qiangai://pool（应用已运行时走这里）。
+    if extract_qiang_pool_arg(args.iter().map(|s| s.as_str())) {
+      qiang_pool_from_deeplink(app);
+    }
     // 网页「原生」按钮唤起：qiangai://open/<短ID>（应用已运行时走这里）。
     if let Some(open_id) = extract_qiang_open_arg(args.iter().map(|s| s.as_str())) {
       qiang_open_from_deeplink(app, &open_id);
@@ -4237,10 +4271,17 @@ pub fn run() {
         mgr_for_boot.run_startup_tasks(&app_for_boot).await;
       });
 
-      // 网页「原生」按钮冷启动：应用未运行时点深链，argv 里带 qiangai://open/<短ID>。
-      // 延迟到启动任务完成后再打开，确保号已加载。
+      // 深链冷启动：应用未运行时点「上号管理 → 原生池」或网页「原生」按钮，argv 里带 qiangai://pool 或 qiangai://open/<短ID>。
+      // 延迟到启动任务完成后再处理，确保号已加载。
       #[cfg(desktop)]
       {
+        if extract_qiang_pool_arg(std::env::args().skip(1)) {
+          let app_handle = app.handle().clone();
+          tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            qiang_pool_from_deeplink(&app_handle);
+          });
+        }
         if let Some(open_id) = extract_qiang_open_arg(std::env::args().skip(1)) {
           let app_handle = app.handle().clone();
           tauri::async_runtime::spawn(async move {
