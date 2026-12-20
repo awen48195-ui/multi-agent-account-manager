@@ -206,7 +206,7 @@ async fn qiang_open_admin(
 
   #[cfg(windows)]
   let builder = builder.additional_browser_args(
-    platform::windows_manager_webview_args(false).join(" "),
+    platform::windows_manager_webview_args(false),
   );
 
   let win = builder.build().map_err(|e| format!("打开管理窗口失败：{e}"))?;
@@ -222,7 +222,7 @@ async fn qiang_open_admin(
     "{token}; Domain={host}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
   ))
   .map_err(|_| "会话 Cookie 无效".to_string())?;
-  if let Some(wv) = win.webview() {
+  if let Some(wv) = app.get_webview("qiang_admin") {
     wv.set_cookie(cookie).map_err(|e| format!("写入会话失败：{e}"))?;
   }
 
