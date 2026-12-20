@@ -11,6 +11,8 @@ type ManagerState = { accounts: LocalAccount[] };
 type Win = {
   id: string; name: string; label: string; running: boolean;
   quota: any; email: string; note: string; proxy: string; tz: string;
+  // 从本地号包补全的展示字段
+  alias?: string; ip?: string; quotaFull?: string;
 };
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -116,8 +118,45 @@ function localUuidFor(winId: string): string {
 function quotaText(q: any): string {
   if (!q) return "额度 —";
   if (typeof q === "string") return `额度 ${q}`;
-  const used = q.used ?? q.remaining ?? q.left ?? null;
+  // 兼容上号器/号包里各种额度字段：直接文本、剩余、已用、免费+额外
+  const text = q.text ?? q.quotaText ?? q.label ?? null;
+  if (text) return `额度 ${text}`;
+  const free = q.free ?? q.freeQuota ?? q.daily ?? null;
+  const bonus = q.bonus ?? q.bonusQuota ?? q.extra ?? null;
+  if (free !== null || bonus !== null) {
+    const parts: string[] = [];
+    if (free !== null) parts.push(`免费 ${free}`);
+    if (bonus !== null) parts.push(`额外 ${bonus}`);
+    return `额度 ${parts.join(" + ")}`;
+  }
+  const used = q.remaining ?? q.left ?? q.used ?? q.remain ?? null;
   return used !== null ? `额度 ${used}` : "额度 —";
+}
+
+/* 从本地号包补全窗口信息：编号(alias)、出口IP、邮箱、额度。
+   服务端 desktop-windows 只给 id/name/running/label，富信息在号包里。 */
+function enrichWindow(w: Win): Win {
+  const uuid = localUuidFor(w.id);
+  const acc = state.accounts.find((a) => a.providerId === "muse" && a.uuid === uuid);
+  const assigned = state.assigned.find((a) => a.id === w.id);
+  // 编号：优先号包 alias（号1/号2…），其次分配名，最后窗口名
+  const alias = acc?.alias || (assigned as any)?.name || w.label || w.name || w.id;
+  // 出口 IP：从号包 proxyUrl 里解析 host:port
+  let ip = w.proxy || "";
+  const proxyUrl = acc?.proxyUrl;
+  if (proxyUrl) {
+    const m = proxyUrl.match(/@([^:/]+):(\d+)/) || proxyUrl.match(/:\/\/([^:/]+):(\d+)/);
+    if (m) ip = `${m[1]}:${m[2]}`;
+  }
+  // 邮箱：号包没有，用服务端/分配信息
+  const email = w.email || assigned?.email || "";
+  // 额度：服务端 quota 优先，其次号包 quotaText/quotaDetail
+  let quota = w.quota;
+  if (!quota && acc) {
+    const a = acc as any;
+    quota = a.quotaText || a.quotaDetail || a.quotaPercent || null;
+  }
+  return { ...w, alias, ip, email, quota, label: alias, name: alias };
 }
 function sortByQuota(wins: Win[]): Win[] {
   const score = (w: Win) => {
@@ -147,8 +186,8 @@ function sidebarHtml(): string {
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
       <div class="avatar">${esc((w.label || w.name || "号").slice(0, 2))}</div>
       <div class="acct-main">
-        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.label || w.name)}</div>
-        <div class="acct-meta">${quotaText(w.quota)} · ${esc(w.email || "无邮箱")}</div>
+        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.alias || w.label || w.name)}</div>
+        <div class="acct-meta">${quotaText(w.quota)}<br>${esc(w.email || "无邮箱")}${w.ip ? `<br>出口 ${esc(w.ip)}` : ""}</div>
       </div>
     </div>`).join("");
   const actions = `
@@ -207,9 +246,10 @@ function renderOverview(wins: Win[]): string {
     const native = state.tiled && uuid;
     return `<div class="cell" data-id="${esc(w.id)}">
       <div class="cell-head">
-        <div class="cell-name"><span class="dot ${w.running ? "" : "off"}"></span>${esc(w.label || w.name)}</div>
+        <div class="cell-name"><span class="dot ${w.running ? "" : "off"}"></span>${esc(w.alias || w.label || w.name)}</div>
         <div class="quota">${quotaText(w.quota)}</div>
       </div>
+      <div class="cell-info">${esc(w.email || "无邮箱")}${w.ip ? ` · 出口 ${esc(w.ip)}` : ""}</div>
       <div class="cell-stage" data-open="${esc(w.id)}">
         ${img ? `<img src="${img}" alt="实时画面">` : `<div class="placeholder">${native ? "原生窗口已平铺" : "点此加载实时画面"}</div>`}
         ${native ? `<span class="native-badge">原生可交互</span>` : ""}
@@ -228,9 +268,9 @@ function renderPool(): string {
   if (!wins.length) return `<div class="panel"><h3>账号池</h3><div class="hint">暂无分配号。让管理员分配，或点左侧「刷新」。</div></div>`;
   return `<div class="panel"><h3>账号池 · ${wins.length} 个号</h3>
     ${wins.map(w => `<div class="acct-row">
-      <div class="avatar">${esc((w.label || w.name || "号").slice(0, 2))}</div>
-      <div class="acct-main"><div class="acct-name">${esc(w.label || w.name)}</div>
-        <div class="acct-meta">${esc(w.email || "无邮箱")} · ${quotaText(w.quota)} · ${w.running ? "在线" : "离线"}</div>
+      <div class="avatar">${esc((w.alias || w.label || w.name || "号").slice(0, 2))}</div>
+      <div class="acct-main"><div class="acct-name">${esc(w.alias || w.label || w.name)}</div>
+        <div class="acct-meta">${esc(w.email || "无邮箱")} · ${quotaText(w.quota)}${w.ip ? ` · 出口 ${esc(w.ip)}` : ""} · ${w.running ? "在线" : "离线"}</div>
         <button class="btn secondary" style="margin-top:8px;padding:6px 10px;font-size:12px" data-native="${esc(w.id)}">原生打开</button>
       </div>
     </div>`).join("")}
@@ -335,7 +375,7 @@ async function loadImage(id: string): Promise<void> {
 async function refreshWindows(): Promise<void> {
   try {
     const data = await api("/api/muse/desktop-windows");
-    state.windows = data.windows || [];
+    state.windows = (data.windows || []).map(enrichWindow);
     state.connected = Boolean(data.connected);
     renderWorkbench();
   } catch (e) { toast(`刷新失败：${String(e)}`); }
