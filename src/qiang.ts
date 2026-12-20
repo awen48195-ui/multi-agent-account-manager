@@ -51,13 +51,16 @@ function toast(message: string): void {
   toastTimer = window.setTimeout(() => toastEl.classList.remove("show"), 2400);
 }
 
-function topbar(actions: string): string {
+function topbar(actions: string, controls: string): string {
   return `<div class="topbar">
-    <div class="brand"><div class="logo">Q</div><div>
-      <h1>QiangAI 原生号池</h1>
-      <p>多屏工作室 · 账号池 · 一号一窗原生画质</p>
-    </div></div>
-    <div class="actions">${actions}</div>
+    <div class="top-row">
+      <div class="brand"><div class="logo">Q</div><div>
+        <h1>QiangAI 原生号池</h1>
+        <p>多屏工作室 · 账号池 · 一号一窗原生画质</p>
+      </div></div>
+      <div class="actions">${actions}</div>
+    </div>
+    <div class="ctrl-row">${controls}</div>
   </div>`;
 }
 
@@ -65,14 +68,27 @@ function topbar(actions: string): string {
 function topActions(): string {
   return `<button class="btn ghost" id="back-btn">← 返回工作台</button>
     <button class="btn ghost" id="refresh-btn">刷新</button>
+    ${state.user?.role === "admin" ? `<button class="btn secondary" id="open-admin-btn">上号管理 ↗</button>` : ""}
     <button class="btn ghost" id="dl-bundle">下载原生号包</button>
     <button class="btn ghost" id="logout-btn">退出</button>
     <button class="btn ghost" id="help-btn">使用说明</button>`;
 }
 
+/* 顶栏第二行：tab + 分屏/智能切号。原生窗口从顶栏下方铺，这里永远可点 */
+function topControls(): string {
+  const seg = `<div class="seg">
+    ${[1, 2, 4].map(n => `<button data-cols="${n}" class="${state.cols === n ? "active" : ""}">${n}分屏</button>`).join("")}
+  </div>`;
+  return `${tabsHtml()}
+    <div class="tool-right">
+      ${seg}
+      <button class="btn purple" id="smart-btn">⚡ 智能切号（额度最高）</button>
+    </div>`;
+}
+
 function renderLogin(): void {
   app.innerHTML = `<div class="shell">
-    ${topbar("")}
+    ${topbar("", "")}
     <div class="main">
       <div class="panel login-wrap">
         <h2>连接 QiangAI</h2>
@@ -185,9 +201,9 @@ function sortByQuota(wins: Win[]): Win[] {
 }
 
 function tabsHtml(): string {
+  // 账号池已常驻左侧栏，不再单独做一个 tab（避免右侧重复面板）
   const tabs: [string, string][] = [
-    ["overview", "多屏工作室（总览）"],
-    ["pool", "账号池"],
+    ["overview", "多屏工作室"],
     ["add", "添加新账号"],
     ["assign", "分配原生号"],
   ];
@@ -217,14 +233,13 @@ function sidebarHtml(): string {
 
 function renderWorkbench(): void {
   const wins = state.tab === "overview" ? sortByQuota(state.windows) : state.windows;
-  // 多屏工作室（总览）：隐藏左侧账号池，画面铺满整屏
+  // 多屏工作室（总览）：隐藏左侧账号池，原生画面铺满整屏
   const isOverview = state.tab === "overview";
   app.innerHTML = `<div class="shell">
-    ${topbar(topActions())}
+    ${topbar(topActions(), topControls())}
     <div class="body ${isOverview ? "no-sidebar" : ""}">
       ${isOverview ? "" : sidebarHtml()}
       <div class="main">
-        ${tabsHtml()}
         ${state.tab === "overview" ? renderOverview(wins) : ""}
         ${state.tab === "pool" ? renderPool() : ""}
         ${state.tab === "add" ? renderAdd() : ""}
@@ -236,38 +251,13 @@ function renderWorkbench(): void {
 }
 
 function renderOverview(wins: Win[]): string {
-  const exit = `<div class="exit-status">出口：上号器${state.connected ? "已连接" : "未连接"} · <b>${wins.filter(w => w.running).length}</b> 个窗口在线</div>`;
-  const seg = `<div class="seg">
-    ${[1, 2, 4].map(n => `<button data-cols="${n}" class="${state.cols === n ? "active" : ""}">${n}分屏</button>`).join("")}
-  </div>`;
-  const toolbar = `<div class="toolbar">${exit}
-    <div class="tool-right">${seg}
-      <button class="btn purple" id="smart-btn">⚡ 智能切号（额度最高）</button>
-      ${state.activeId || state.tiled ? `<button class="btn ghost" id="untile-btn">退出原生窗口</button>` : ""}
-    </div></div>`;
+  const exit = `<div class="exit-status">出口：上号器${state.connected ? "已连接" : "未连接"} · <b>${wins.filter(w => w.running).length}</b> 个窗口在线 · ${state.tiled ? "原生画面已铺满（可直接在画面上操作）" : "正在载入原生画面…"}</div>`;
   if (!wins.length) {
-    return toolbar + `<div class="empty">当前没有分配给你的 Muse 号。让管理员在「分配原生号」里分配，或点左侧「刷新」。</div>`;
+    return `<div class="empty">当前没有分配给你的 Muse 号。让管理员在「分配原生号」里分配，或点「刷新」。</div>`;
   }
-  const cells = wins.map((w) => {
-    const img = state.images[w.id];
-    const uuid = localUuidFor(w.id);
-    const native = state.tiled && uuid;
-    return `<div class="cell" data-id="${esc(w.id)}">
-      <div class="cell-head">
-        <div class="cell-name"><span class="dot ${w.running ? "" : "off"}"></span>${esc(w.alias || w.label || w.name)}</div>
-        <div class="quota">${quotaText(w.quota)}</div>
-      </div>
-      <div class="cell-info">${esc(w.email || "无邮箱")}${w.ip ? ` · 出口 ${esc(w.ip)}` : ""}</div>
-      <div class="cell-stage" data-native="${esc(w.id)}">
-        ${img ? `<img src="${img}" alt="实时画面">` : `<div class="placeholder">${native ? "原生窗口已平铺" : "点此加载实时画面"}</div>`}
-        ${native ? `<span class="native-badge">原生可交互</span>` : ""}
-      </div>
-      <div class="cell-foot">
-        <button class="btn ghost" data-copy="${esc(w.email)}">📋 邮箱</button>
-      </div>
-    </div>`;
-  }).join("");
-  return toolbar + `<div class="wall cols-${state.cols}">${cells}</div>`;
+  // 原生 WebView 直接铺在顶栏下方，HTML 这里只留一条状态提示，不再画占位格子
+  // （占位格子会被原生窗口盖住，且用户要的是"进入即原生"）
+  return `<div class="toolbar">${exit}</div>`;
 }
 
 function renderPool(): string {
@@ -284,13 +274,24 @@ function renderPool(): string {
   </div>`;
 }
 
+/* 已知出口（服务端无 proxy-options 接口时的兜底；与网页版一致） */
+const DEFAULT_PROXY_OPTIONS = [
+  { value: "64.83.11.178", label: "主IP（洛杉矶）· 64.83.11.178" },
+  { value: "192.204.85.28:7085", label: "出口A（拉斯维加斯）· 192.204.85.28:7085" },
+  { value: "64.32.186.25:7085", label: "出口B（洛杉矶）· 64.32.186.25:7085" },
+];
+
 function renderAdd(): string {
   return `<div class="panel"><h3>添加新账号</h3>
-    <p class="hint">在上号器里创建新窗口并打开 Muse 登录页。创建后在网页端「分配原生号」把它分配给你。</p>
+    <p class="hint">选好出口 IP，直接创建窗口并弹出 Muse 登录页；登录完成后回到「多屏工作室」刷新即可看到这个号。</p>
     <form id="add-form">
       <div class="form-grid">
-        <div class="field"><label>号名（备注）</label><input id="new-name" required placeholder="如 号11" /></div>
-        <div class="field"><label>出口 IP / 代理</label><input id="new-ip" placeholder="留空用默认出口" /></div>
+        <div class="field"><label>备注 / 号名</label><input id="new-name" required placeholder="如 号11" /></div>
+        <div class="field"><label>登录邮箱（可选）</label><input id="new-email" type="email" placeholder="name@example.com" /></div>
+      </div>
+      <div class="field"><label>出口 IP</label>
+        <select id="new-ip">${DEFAULT_PROXY_OPTIONS.map((o, i) =>
+          `<option value="${esc(o.value)}" ${i === 0 ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>
       </div>
       <button class="btn" type="submit">创建并弹出登录</button>
     </form>
@@ -307,12 +308,18 @@ function renderAssign(): string {
 async function bindWorkbench(): Promise<void> {
   document.querySelectorAll<HTMLElement>("[data-tab]").forEach(el => {
     el.addEventListener("click", () => {
+      const prev = state.tab;
       state.tab = el.dataset.tab as any;
+      // 离开总览先收起原生窗口，避免盖住其它 tab 的 HTML 内容
+      if (prev === "overview" && state.tab !== "overview") void backToWorkbench();
       renderWorkbench();
       if (state.tab === "assign") void loadAssign();
+      // 进入总览自动平铺原生画面（像叠号器一样，无需点卡片）
+      if (state.tab === "overview") void ensureAutoTile();
     });
   });
   document.querySelector("#back-btn")?.addEventListener("click", () => void backToWorkbench());
+  document.querySelector("#open-admin-btn")?.addEventListener("click", () => void openAdmin());
   document.querySelector("#refresh-btn")?.addEventListener("click", () => void refreshWindows());
   document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
   document.querySelector("#help-btn")?.addEventListener("click", () => toast("多屏工作室点画面切原生号；Ctrl+Shift+Q 返回；上号/分配在 qiang-ai 网页端操作，点号会唤起本客户端"));
@@ -327,14 +334,18 @@ async function bindWorkbench(): Promise<void> {
     el.addEventListener("click", () => {
       state.cols = Number(el.dataset.cols) as 1 | 2 | 4;
       renderWorkbench();
-      if (state.tiled) void applyTile();
+      // 切分屏立即重新平铺（总览下），2/4 分屏会铺不同数量的原生窗口
+      if (state.tab === "overview") void applyTile();
     });
   });
   document.querySelector("#smart-btn")?.addEventListener("click", () => {
     const top = sortByQuota(state.windows)[0];
     if (!top) return toast("没有可用号");
-    toast(`额度最高：${top.label || top.name}`);
-    void openNative(top.id);
+    toast(`额度最高：${top.alias || top.label || top.name}`);
+    // 智能切号 = 按额度排序后平铺前 N 个原生窗口
+    if (state.tab !== "overview") state.tab = "overview";
+    renderWorkbench();
+    void applyTile();
   });
   document.querySelector("#untile-btn")?.addEventListener("click", () => void backToWorkbench());
   document.querySelectorAll<HTMLElement>("[data-open]").forEach(el => {
@@ -355,11 +366,12 @@ async function bindWorkbench(): Promise<void> {
   addForm?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const name = (document.querySelector<HTMLInputElement>("#new-name")?.value || "").trim();
-    const ip = (document.querySelector<HTMLInputElement>("#new-ip")?.value || "").trim();
+    const email = (document.querySelector<HTMLInputElement>("#new-email")?.value || "").trim();
+    const ip = (document.querySelector<HTMLSelectElement>("#new-ip")?.value || "").trim();
     if (!name) return;
     try {
-      await api("/api/muse/accounts", "POST", { name, proxy: ip });
-      toast("已创建，弹出登录页请在网页端查看");
+      await api("/api/muse/accounts", "POST", { name, email, proxy: ip });
+      toast("已创建，登录页请在网页端上号管理里完成登录");
       addForm.reset();
       void refreshWindows();
     } catch (e) { toast(`创建失败：${String(e)}`); }
@@ -383,7 +395,10 @@ async function refreshWindows(): Promise<void> {
     const data = await api("/api/muse/desktop-windows");
     state.windows = (data.windows || []).map(enrichWindow);
     state.connected = Boolean(data.connected);
+    // 刷新会重建原生窗口，先清掉平铺状态再重铺
+    state.tiled = false; state.activeId = "";
     renderWorkbench();
+    if (state.tab === "overview") void ensureAutoTile();
   } catch (e) { toast(`刷新失败：${String(e)}`); }
 }
 
@@ -394,6 +409,23 @@ async function downloadBundle(): Promise<void> {
   } catch (e) {
     toast(`下载失败：${String(e)}`);
   }
+}
+
+/* 打开 qiang-ai 网页上号管理后台（复用登录会话），跳转去上号/分配 */
+async function openAdmin(): Promise<void> {
+  try { await invoke("qiang_open_admin"); }
+  catch (e) { toast(`打开上号管理失败：${String(e)}`); }
+}
+
+/* 进入总览时自动平铺：首次进入或刷新后，若尚未平铺则平铺原生画面 */
+async function ensureAutoTile(): Promise<void> {
+  if (state.tab !== "overview") return;
+  if (state.tiled || state.activeId) return;
+  if (!state.windows.length) return;
+  // 等一帧让 renderWorkbench 的 DOM 落地，再铺原生窗口
+  await new Promise<void>(r => setTimeout(r, 60));
+  if (state.tab !== "overview" || state.tiled || state.activeId) return;
+  await applyTile();
 }
 
 /* 打开某号的原生窗口：清掉旧的平铺/前台状态，再把该号切到前台 */
