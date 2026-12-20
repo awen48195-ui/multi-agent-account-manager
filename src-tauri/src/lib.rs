@@ -234,6 +234,7 @@ async fn qiang_tile(
   state: State<'_, Arc<QiangSessionState>>,
   uuids: Vec<String>,
   cols: usize,
+  offset_x: Option<f64>,
 ) -> Result<usize, String> {
   use tauri::Manager;
   let _ = &state;
@@ -245,8 +246,10 @@ async fn qiang_tile(
   let scale = win.scale_factor().unwrap_or(1.0);
   if scale <= 0.0 { return Err("窗口缩放异常".to_string()); }
   let (ww, wh) = (phys.width as f64 / scale, phys.height as f64 / scale);
-  // 左侧留出账号列表板块宽度（340px），顶部留出系统标题栏 + 顶栏
-  let (ox, oy) = (356.0_f64, 62.0_f64);
+  // 左侧偏移：多屏工作室（总览）传 0 铺满；账号池视图保留侧栏宽度。
+  // 顶部留出系统标题栏 + 顶栏（52px）。
+  let ox = offset_x.unwrap_or(356.0_f64);
+  let oy = 62.0_f64;
   let (aw, ah) = ((ww - ox - 24.0).max(320.0), (wh - oy - 24.0).max(240.0));
   let cols = cols.clamp(1, 2);
   let rows = ((uuids.len() + cols - 1) / cols).max(1);
