@@ -32,6 +32,8 @@ const state = {
   // 当前在右侧原生窗口里打开的号 id
   activeId: "" as string,
   images: {} as Record<string, string>,
+  // JSON 版 bundle 的富信息（email/note/proxy/quota），按 profile id 索引
+  bundleDetail: new Map<string, any>(),
   server: localStorage.getItem("qiang_server") || "https://awenai.cc",
   username: localStorage.getItem("qiang_username") || "",
   passphrase: localStorage.getItem("qiang_passphrase") || "Muse@2026Share",
@@ -139,19 +141,24 @@ function enrichWindow(w: Win): Win {
   const uuid = localUuidFor(w.id);
   const acc = state.accounts.find((a) => a.providerId === "muse" && a.uuid === uuid);
   const assigned = state.assigned.find((a) => a.id === w.id);
-  // 编号：优先号包 alias（号1/号2…），其次分配名，最后窗口名
-  const alias = acc?.alias || (assigned as any)?.name || w.label || w.name || w.id;
-  // 出口 IP：从号包 proxyUrl 里解析 host:port
-  let ip = w.proxy || "";
+  const detail = state.bundleDetail.get(String(w.id)) || {};
+  // 编号：优先号包 alias（号1/号2…），其次 bundle note/name，最后窗口名
+  const alias = acc?.alias || detail.note || detail.name || (assigned as any)?.name || w.label || w.name || w.id;
+  // 出口 IP：bundle.proxy 优先，其次号包 proxyUrl 解析，最后窗口 proxy
+  let ip = w.proxy || detail.proxy || "";
   const proxyUrl = acc?.proxyUrl;
-  if (proxyUrl) {
+  if ((!ip || ip === "叠号原生号") && proxyUrl) {
     const m = proxyUrl.match(/@([^:/]+):(\d+)/) || proxyUrl.match(/:\/\/([^:/]+):(\d+)/);
     if (m) ip = `${m[1]}:${m[2]}`;
   }
-  // 邮箱：号包没有，用服务端/分配信息
-  const email = w.email || assigned?.email || "";
-  // 额度：服务端 quota 优先，其次号包 quotaText/quotaDetail
-  let quota = w.quota;
+  if (ip && ip.includes("://")) {
+    const m = ip.match(/@([^:/]+):(\d+)/) || ip.match(/:\/\/([^:/]+):(\d+)/);
+    if (m) ip = `${m[1]}:${m[2]}`;
+  }
+  // 邮箱：bundle 优先，其次窗口/分配
+  const email = detail.email || w.email || assigned?.email || "";
+  // 额度：bundle.quota 优先，其次窗口 quota，最后号包
+  let quota = detail.quota ?? w.quota;
   if (!quota && acc) {
     const a = acc as any;
     quota = a.quotaText || a.quotaDetail || a.quotaPercent || null;
@@ -476,6 +483,12 @@ async function syncAccounts(): Promise<void> {
         includeProxy: true, includeFullConfig: false,
       });
     }
+    // 兜底：拉 JSON 版 bundle，拿 email/note/proxy/quota 补全展示（desktop-windows 字段不全）
+    try {
+      const detail = await api("/api/muse/desktop-bundle");
+      const list = detail.accounts || [];
+      state.bundleDetail = new Map(list.map((a: any) => [String(a.id), a]));
+    } catch { /* 接口不可用时忽略，不影响主流程 */ }
     const snapshot = await invoke<ManagerState>("get_manager_state");
     state.accounts = snapshot.accounts || [];
     state.busy = false;
