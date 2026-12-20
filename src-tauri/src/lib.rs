@@ -3653,7 +3653,7 @@ fn qiang_open_from_deeplink(app: &tauri::AppHandle, short_id: &str) {
   )
   .to_string();
   if let Some(mgr) = app.try_state::<Arc<SessionManager>>() {
-    let mgr = Arc::clone(mgr);
+    let mgr = (*mgr).clone();
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
       let _ = mgr.switch_account(&app_handle, "muse", &uuid).await;
