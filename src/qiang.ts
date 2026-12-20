@@ -87,6 +87,23 @@ function topControls(): string {
     </div>`;
 }
 
+/* 登录页只更新按钮/错误文字，不重建表单，避免输入中被清空 */
+function setLoginBusy(busy: boolean, label?: string): void {
+  state.busy = busy;
+  const btn = document.querySelector<HTMLButtonElement>("#login-submit");
+  if (btn) {
+    btn.disabled = busy;
+    btn.textContent = label ?? (busy ? "同步中…" : "连接并同步");
+  }
+}
+
+function showLoginError(message: string): void {
+  const el = document.querySelector<HTMLDivElement>("#login-error");
+  if (!el) return;
+  el.textContent = message;
+  el.style.display = message ? "block" : "none";
+}
+
 function renderLogin(): void {
   app.innerHTML = `<div class="shell">
     ${topbar("", "")}
@@ -94,34 +111,46 @@ function renderLogin(): void {
       <div class="panel login-wrap">
         <h2>连接 QiangAI</h2>
         <p class="sub">使用 qiang-ai 账号登录。客户端只拉取管理员分配给你的 Muse 号；分配几个，这里就显示几个。</p>
-        <form id="login-form">
+        <form id="login-form" autocomplete="off">
           <div class="field"><label for="server">QiangAI 地址</label>
-            <input id="server" name="server" autocomplete="off" value="${esc(state.server)}" required /></div>
+            <input id="server" name="server" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="${esc(state.server)}" required /></div>
           <div class="field"><label for="username">账号</label>
-            <input id="username" name="username" autocomplete="username" value="${esc(state.username)}" required /></div>
+            <input id="username" name="username" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="${esc(state.username)}" required /></div>
           <div class="field"><label for="password">密码</label>
-            <input id="password" name="password" type="password" autocomplete="new-password" required /></div>
+            <input id="password" name="password" type="password" autocomplete="off" data-lpignore="true" data-1p-ignore="true" required /></div>
           <div class="field"><label for="passphrase">原生包口令</label>
-            <input id="passphrase" name="passphrase" value="${esc(state.passphrase)}" required /></div>
-          <button class="btn" style="width:100%" type="submit" ${state.busy ? "disabled" : ""}>${state.busy ? "同步中…" : "连接并同步"}</button>
-          ${state.error ? `<div class="error">${esc(state.error)}</div>` : ""}
+            <input id="passphrase" name="passphrase" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="${esc(state.passphrase)}" required /></div>
+          <button id="login-submit" class="btn" style="width:100%" type="submit" ${state.busy ? "disabled" : ""}>${state.busy ? "同步中…" : "连接并同步"}</button>
+          <div id="login-error" class="error" style="display:${state.error ? "block" : "none"}">${esc(state.error)}</div>
         </form>
       </div>
     </div>
   </div>`;
   const form = document.querySelector<HTMLFormElement>("#login-form")!;
+  // 输入框里按回车（尤其是中文输入法确认候选）不再误触发表单提交
+  form.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    const target = event.target as HTMLElement | null;
+    if (target?.tagName === "INPUT") event.preventDefault();
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (state.busy) return;
     const data = new FormData(form);
     state.server = String(data.get("server") || "").trim().replace(/\/+$/, "");
     state.username = String(data.get("username") || "").trim();
     state.passphrase = String(data.get("passphrase") || state.passphrase).trim();
     const password = String(data.get("password") || "");
+    if (!password) {
+      showLoginError("请输入 QiangAI 密码");
+      return;
+    }
     localStorage.setItem("qiang_server", state.server);
     localStorage.setItem("qiang_username", state.username);
     localStorage.setItem("qiang_passphrase", state.passphrase);
-    state.busy = true; state.error = "";
-    renderLogin();
+    state.error = "";
+    showLoginError("");
+    setLoginBusy(true, "同步中…");
     try {
       const result = await invoke<QiangLoginResult>("qiang_login", {
         serverUrl: state.server, username: state.username, password,
@@ -129,7 +158,9 @@ function renderLogin(): void {
       state.user = result.user;
       await syncAccounts();
     } catch (error) {
-      state.error = String(error); state.busy = false; renderLogin();
+      state.error = String(error);
+      setLoginBusy(false);
+      showLoginError(state.error);
     }
   });
 }
@@ -321,7 +352,7 @@ async function bindWorkbench(): Promise<void> {
     void invoke("qiang_logout").catch(() => undefined);
     void invoke("qiang_back").catch(() => undefined);
     state.user = null; state.assigned = []; state.accounts = []; state.windows = [];
-    state.activeId = ""; state.tiled = false; state.error = ""; renderLogin();
+    state.activeId = ""; state.tiled = false; state.busy = false; state.error = ""; renderLogin();
   });
   document.querySelectorAll<HTMLElement>("[data-cols]").forEach(el => {
     el.addEventListener("click", () => {
@@ -487,7 +518,8 @@ async function loadAssign(): Promise<void> {
 
 async function syncAccounts(): Promise<void> {
   state.busy = true; state.error = "";
-  renderLogin();
+  setLoginBusy(true, "同步中…");
+  showLoginError("");
   try {
     const assigned = await invoke<AssignedResult>("qiang_fetch_accounts");
     state.assigned = assigned.accounts || [];
@@ -507,11 +539,13 @@ async function syncAccounts(): Promise<void> {
     const snapshot = await invoke<ManagerState>("get_manager_state");
     state.accounts = snapshot.accounts || [];
     state.busy = false;
+    setLoginBusy(false);
     await refreshWindows();
     toast(`已同步 ${state.assigned.length} 个分配号`);
   } catch (e) {
     state.error = String(e); state.busy = false;
-    renderLogin();
+    setLoginBusy(false);
+    showLoginError(state.error);
   }
 }
 
