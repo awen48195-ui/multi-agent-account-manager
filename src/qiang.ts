@@ -55,10 +55,19 @@ function topbar(actions: string): string {
   return `<div class="topbar">
     <div class="brand"><div class="logo">Q</div><div>
       <h1>QiangAI 原生号池</h1>
-      <p>左侧点号 · 右侧原生窗口 · 多号随时切换</p>
+      <p>多屏工作室 · 账号池 · 一号一窗原生画质</p>
     </div></div>
     <div class="actions">${actions}</div>
   </div>`;
+}
+
+/* 顶栏操作按钮：工作台状态下统一放这里 */
+function topActions(): string {
+  return `<button class="btn ghost" id="back-btn">← 返回工作台</button>
+    <button class="btn ghost" id="refresh-btn">刷新</button>
+    <button class="btn ghost" id="dl-bundle">下载原生号包</button>
+    <button class="btn ghost" id="logout-btn">退出</button>
+    <button class="btn ghost" id="help-btn">使用说明</button>`;
 }
 
 function renderLogin(): void {
@@ -187,41 +196,33 @@ function tabsHtml(): string {
   ).join("")}</div>`;
 }
 
-/* 左侧账号列表板块：点任意号，右侧原生窗口切到该号 */
+/* 账号池板块：点任意号，右侧原生窗口切到该号 */
 function sidebarHtml(): string {
   const items = state.windows.map((w) => `
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
-      <div class="avatar">${esc((w.label || w.name || "号").slice(0, 2))}</div>
+      <div class="avatar">${esc((w.alias || w.label || w.name || "号").slice(0, 2))}</div>
       <div class="acct-main">
         <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.alias || w.label || w.name)}</div>
         <div class="acct-meta">${quotaText(w.quota)}<br>${esc(w.email || "无邮箱")}${w.ip ? `<br>出口 ${esc(w.ip)}` : ""}</div>
       </div>
     </div>`).join("");
-  const actions = `
-    <button class="btn secondary" id="back-btn">← 返回工作台</button>
-    <div class="row">
-      <button class="btn ghost" id="refresh-btn">刷新</button>
-      <button class="btn ghost" id="logout-btn">退出</button>
-    </div>
-    <button class="btn ghost" id="dl-bundle">下载原生号包</button>
-    ${state.user?.role === "admin" ? `<button class="btn purple" id="open-admin-btn">管理后台（上号/分配）</button>` : ""}`;
   return `<aside class="sidebar">
     <div class="side-head">
-      <div class="side-title"><b>账号列表</b><span>${state.windows.length} 个号</span></div>
+      <div class="side-title"><b>账号池</b><span>${state.windows.length} 个号</span></div>
       <div class="hint" style="margin-top:6px">点号 → 右侧出该号原生窗口 · 快捷键 Ctrl+Shift+Q 返回工作台</div>
     </div>
-    <div class="side-list">${items || `<div class="hint" style="padding:12px">暂无分配号，让管理员分配后点刷新。</div>`}</div>
-    <div class="side-foot">${actions}</div>
+    <div class="side-list">${items || `<div class="hint" style="padding:12px">暂无分配号，让管理员在 qiang-ai 网页端分配后点刷新。</div>`}</div>
   </aside>`;
 }
 
 function renderWorkbench(): void {
   const wins = state.tab === "overview" ? sortByQuota(state.windows) : state.windows;
-  const topActions = `<button class="btn ghost" id="help-btn">使用说明</button>`;
+  // 多屏工作室（总览）：隐藏左侧账号池，画面铺满整屏
+  const isOverview = state.tab === "overview";
   app.innerHTML = `<div class="shell">
-    ${topbar(topActions)}
-    <div class="body">
-      ${sidebarHtml()}
+    ${topbar(topActions())}
+    <div class="body ${isOverview ? "no-sidebar" : ""}">
+      ${isOverview ? "" : sidebarHtml()}
       <div class="main">
         ${tabsHtml()}
         ${state.tab === "overview" ? renderOverview(wins) : ""}
@@ -257,13 +258,12 @@ function renderOverview(wins: Win[]): string {
         <div class="quota">${quotaText(w.quota)}</div>
       </div>
       <div class="cell-info">${esc(w.email || "无邮箱")}${w.ip ? ` · 出口 ${esc(w.ip)}` : ""}</div>
-      <div class="cell-stage" data-open="${esc(w.id)}">
+      <div class="cell-stage" data-native="${esc(w.id)}">
         ${img ? `<img src="${img}" alt="实时画面">` : `<div class="placeholder">${native ? "原生窗口已平铺" : "点此加载实时画面"}</div>`}
         ${native ? `<span class="native-badge">原生可交互</span>` : ""}
       </div>
       <div class="cell-foot">
-        <button class="btn secondary" data-native="${esc(w.id)}">${native ? "已原生" : "原生打开"}</button>
-        <button class="btn ghost" data-copy="${esc(w.email)}">邮箱</button>
+        <button class="btn ghost" data-copy="${esc(w.email)}">📋 邮箱</button>
       </div>
     </div>`;
   }).join("");
@@ -315,8 +315,7 @@ async function bindWorkbench(): Promise<void> {
   document.querySelector("#back-btn")?.addEventListener("click", () => void backToWorkbench());
   document.querySelector("#refresh-btn")?.addEventListener("click", () => void refreshWindows());
   document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
-  document.querySelector("#open-admin-btn")?.addEventListener("click", () => void openAdmin());
-  document.querySelector("#help-btn")?.addEventListener("click", () => toast("左侧点号切窗口；Ctrl+Shift+Q 返回工作台；管理员在网页端上号分配"));
+  document.querySelector("#help-btn")?.addEventListener("click", () => toast("多屏工作室点画面切原生号；Ctrl+Shift+Q 返回；上号/分配在 qiang-ai 网页端操作，点号会唤起本客户端"));
   document.querySelector("#logout-btn")?.addEventListener("click", () => {
     // 先同步清掉内存会话，避免异步 backToWorkbench 结束后又把工作台渲染回来。
     void invoke("qiang_logout").catch(() => undefined);
@@ -397,11 +396,6 @@ async function downloadBundle(): Promise<void> {
   }
 }
 
-async function openAdmin(): Promise<void> {
-  try { await invoke("qiang_open_admin"); }
-  catch (e) { toast(`打开管理后台失败：${String(e)}`); }
-}
-
 /* 打开某号的原生窗口：清掉旧的平铺/前台状态，再把该号切到前台 */
 async function openNative(id: string): Promise<void> {
   const uuid = localUuidFor(id);
@@ -434,7 +428,9 @@ async function applyTile(): Promise<void> {
   const cols = state.cols === 1 ? 1 : 2;
   try {
     await invoke("qiang_back");
-    const n = await invoke<number>("qiang_tile", { uuids, cols });
+    // 多屏工作室（总览）隐藏了左侧账号池，从 x=0 铺满整屏
+    const offsetX = state.tab === "overview" ? 0 : 356;
+    const n = await invoke<number>("qiang_tile", { uuids, cols, offsetX });
     state.tiled = true;
     state.activeId = "";
     toast(`已平铺 ${n} 个原生窗口`);
