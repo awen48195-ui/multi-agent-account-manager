@@ -3691,8 +3691,10 @@ pub fn run() {
         let main_window_builder = main_window_builder
           .title_bar_style(tauri::TitleBarStyle::Overlay)
           .hidden_title(true);
+        // QiangAI 原生号池使用系统原生标题栏：可拖动、可缩放、有关闭键。
+        // 原叠号器自绘标题栏，qiang.html 没有自绘，因此必须保留系统装饰。
         #[cfg(windows)]
-        let main_window_builder = main_window_builder.decorations(false);
+        let main_window_builder = main_window_builder.decorations(true);
         let main_window = main_window_builder.build()?;
         let initial_zoom = session_mgr.ui_zoom_factor();
         #[cfg(target_os = "macos")]
@@ -3879,7 +3881,13 @@ pub fn run() {
           }
           tauri::WindowEvent::CloseRequested { api, .. } => {
             mgr_for_resize.trigger_telemetry_flush();
-            if !QUIT_REQUESTED.load(Ordering::SeqCst) && mgr_for_resize.minimize_to_tray_enabled() {
+            // QiangAI 原生号池：点系统关闭键真正退出，不隐藏到托盘，
+            // 否则用户会以为"没有关闭键"。
+            let is_qiang = app_for_resize.config().identifier == "com.qiangai.nativepool";
+            if !is_qiang
+              && !QUIT_REQUESTED.load(Ordering::SeqCst)
+              && mgr_for_resize.minimize_to_tray_enabled()
+            {
               api.prevent_close();
               mgr_for_resize.set_main_window_focused(false);
               if let Some(win) = app_for_resize.get_window("main") {
