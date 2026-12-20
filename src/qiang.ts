@@ -156,6 +156,7 @@ function renderPool(): void {
             </div>`).join("") : `<div class="empty" style="padding:24px 12px">当前没有分配给你的 Muse 号。让管理员在 qiang-ai「分配原生号」里分配。</div>`}
         </div>
         <div class="sidebar-foot">
+          ${state.user?.role === "admin" ? `<button class="btn" id="admin-btn" style="background:#7c3aed">管理后台</button>` : ""}
           <button class="btn secondary" id="sync-btn" ${state.busy ? "disabled" : ""}>${state.busy ? "同步中…" : "重新同步"}</button>
           <button class="btn ghost" id="logout-btn">退出</button>
         </div>
@@ -180,6 +181,9 @@ function renderPool(): void {
     });
   }
 
+  document.querySelector("#admin-btn")?.addEventListener("click", () => {
+    void invoke("qiang_open_admin").catch((error) => toast(`打开管理后台失败：${String(error)}`));
+  });
   document.querySelector("#sync-btn")?.addEventListener("click", () => {
     void syncAccounts();
   });

@@ -163,6 +163,77 @@ async fn qiang_logout(state: State<'_, Arc<QiangSessionState>>) -> Result<(), St
   Ok(())
 }
 
+/// 打开 qiang-ai 管理后台窗口（上号/分配/账号池），复用已登录的会话 Cookie。
+/// 仅管理员使用：成员端登录态本身无管理权限，接口会拒绝。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_open_admin(
+  app: tauri::AppHandle,
+  state: State<'_, Arc<QiangSessionState>>,
+) -> Result<(), String> {
+  use tauri::Manager;
+  let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let cookie_raw = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
+
+  if let Some(win) = app.get_webview_window("qiang_admin") {
+    let _ = win.show();
+    let _ = win.set_focus();
+    return Ok(());
+  }
+
+  let url = base.clone();
+  let host = url
+    .trim_start_matches("https://")
+    .trim_start_matches("http://")
+    .split('/')
+    .next()
+    .unwrap_or("")
+    .to_string();
+  if host.is_empty() {
+    return Err("QiangAI 地址无效".to_string());
+  }
+
+  let builder = tauri::WebviewWindowBuilder::new(
+    &app,
+    "qiang_admin",
+    tauri::WebviewUrl::External(url.parse().map_err(|e| format!("地址无效：{e}"))?),
+  )
+  .title("QiangAI 管理后台")
+  .inner_size(1320.0, 860.0)
+  .min_inner_size(900.0, 600.0)
+  .resizable(true)
+  .center();
+
+  #[cfg(windows)]
+  let builder = builder.additional_browser_args(
+    platform::windows_manager_webview_args(false).join(" "),
+  );
+
+  let win = builder.build().map_err(|e| format!("打开管理窗口失败：{e}"))?;
+
+  // 注入会话 Cookie（HttpOnly;Secure;SameSite=Strict），使管理页免登录。
+  let token = cookie_raw
+    .split(';')
+    .next()
+    .unwrap_or("")
+    .trim()
+    .to_string();
+  let cookie = tauri::webview::Cookie::parse(format!(
+    "{token}; Domain={host}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
+  ))
+  .map_err(|_| "会话 Cookie 无效".to_string())?;
+  if let Some(wv) = win.webview() {
+    wv.set_cookie(cookie).map_err(|e| format!("写入会话失败：{e}"))?;
+  }
+
+  // 页面加载后自动切到「叠号」视图（qiang-ai 前端不把 view 落到 URL）。
+  let _ = win.eval(
+    "const t=setInterval(()=>{const b=document.querySelector('[data-view=wall]');if(b){b.click();clearInterval(t);}},300);setTimeout(()=>clearInterval(t),15000);",
+  );
+
+  Ok(())
+}
+
 #[cfg(desktop)]
 struct TrayItems {
   toggle: tauri::menu::MenuItem<tauri::Wry>,
@@ -3973,6 +4044,8 @@ pub fn run() {
       qiang_fetch_accounts,
       qiang_fetch_bundle,
       qiang_logout,
+      #[cfg(desktop)]
+      qiang_open_admin,
       get_manager_state,
       select_provider,
       add_account,

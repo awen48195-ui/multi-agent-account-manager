@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-open-admin"
+description = "Enables the qiang_open_admin command without any pre-configured scope."
+commands.allow = ["qiang_open_admin"]
+
+[[permission]]
+identifier = "deny-qiang-open-admin"
+description = "Denies the qiang_open_admin command without any pre-configured scope."
+commands.deny = ["qiang_open_admin"]

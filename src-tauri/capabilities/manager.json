@@ -130,6 +130,7 @@
     "allow-qiang-fetch-accounts",
     "allow-qiang-fetch-bundle",
     "allow-qiang-logout",
+    "allow-qiang-open-admin",
     "allow-start-lan-sync-share",
     "allow-start-relay-sync-share",
     "allow-stop-lan-sync-share",
