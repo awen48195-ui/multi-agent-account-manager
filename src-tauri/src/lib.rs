@@ -245,8 +245,8 @@ async fn qiang_tile(
   let scale = win.scale_factor().unwrap_or(1.0);
   if scale <= 0.0 { return Err("窗口缩放异常".to_string()); }
   let (ww, wh) = (phys.width as f64 / scale, phys.height as f64 / scale);
-  // 顶部留出工作台工具区高度，左侧留出列表宽度
-  let (ox, oy) = (330.0_f64, 190.0_f64);
+  // 左侧留出账号列表板块宽度（340px），顶部留出系统标题栏 + 顶栏
+  let (ox, oy) = (356.0_f64, 62.0_f64);
   let (aw, ah) = ((ww - ox - 24.0).max(320.0), (wh - oy - 24.0).max(240.0));
   let cols = cols.clamp(1, 2);
   let rows = ((uuids.len() + cols - 1) / cols).max(1);
@@ -272,6 +272,17 @@ async fn qiang_untile(app: tauri::AppHandle) -> Result<(), String> {
     .ok_or_else(|| "号池未就绪".to_string())?;
   let mgr = (*mgr).clone();
   mgr.set_extra_desktop_webviews(&app, Vec::new(), true).await
+}
+
+/// 收起所有原生 Muse 窗口（前台号 + 平铺号），回到 QiangAI 工作台。
+/// 点左侧号切窗口前会先调用它清掉旧窗口；「返回工作台」按钮与快捷键也走这里。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_back(app: tauri::AppHandle) -> Result<(), String> {
+  let mgr = app.try_state::<Arc<SessionManager>>()
+    .ok_or_else(|| "号池未就绪".to_string())?;
+  let mgr = (*mgr).clone();
+  mgr.back_to_workbench(&app).await
 }
 
 /// 下载原生号包：弹出保存框并把加密包写到用户选的路径。
@@ -4130,11 +4141,19 @@ pub fn run() {
           }
           tauri::WindowEvent::CloseRequested { api, .. } => {
             mgr_for_resize.trigger_telemetry_flush();
-            // QiangAI 原生号池：点系统关闭键真正退出，不隐藏到托盘，
-            // 否则用户会以为"没有关闭键"。
+            // QiangAI 原生号池：点系统关闭键 = 真正退出进程并清掉会话，
+            // 保证下次打开必须重新输入密码登录，不会留在托盘内存态里"自动登录"。
             let is_qiang = app_for_resize.config().identifier == "com.qiangai.nativepool";
-            if !is_qiang
-              && !QUIT_REQUESTED.load(Ordering::SeqCst)
+            if is_qiang {
+              if let Some(qs) = app_for_resize.try_state::<Arc<QiangSessionState>>() {
+                *qs.base_url.lock().unwrap() = None;
+                *qs.cookie.lock().unwrap() = None;
+              }
+              QUIT_REQUESTED.store(true, Ordering::SeqCst);
+              app_for_resize.exit(0);
+              return;
+            }
+            if !QUIT_REQUESTED.load(Ordering::SeqCst)
               && mgr_for_resize.minimize_to_tray_enabled()
             {
               api.prevent_close();
@@ -4243,6 +4262,8 @@ pub fn run() {
       qiang_tile,
       #[cfg(desktop)]
       qiang_untile,
+      #[cfg(desktop)]
+      qiang_back,
       #[cfg(desktop)]
       qiang_open_admin,
       get_manager_state,
