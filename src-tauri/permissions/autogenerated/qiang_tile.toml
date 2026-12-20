@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-tile"
+description = "Enables the qiang_tile command without any pre-configured scope."
+commands.allow = ["qiang_tile"]
+
+[[permission]]
+identifier = "deny-qiang-tile"
+description = "Denies the qiang_tile command without any pre-configured scope."
+commands.deny = ["qiang_tile"]

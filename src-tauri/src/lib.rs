@@ -163,6 +163,135 @@ async fn qiang_logout(state: State<'_, Arc<QiangSessionState>>) -> Result<(), St
   Ok(())
 }
 
+/// 通用 qiang-ai API 转发（带已登录会话 Cookie）。用于多屏工作台的窗口列表、
+/// 上号、分配、画面操作等；method=GET 或 POST，body 为 JSON 字符串。
+#[tauri::command]
+async fn qiang_api(
+  state: State<'_, Arc<QiangSessionState>>,
+  path: String,
+  method: String,
+  body: Option<String>,
+) -> Result<serde_json::Value, String> {
+  let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
+  if !path.starts_with("/api/") {
+    return Err("非法接口路径".to_string());
+  }
+  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let url = format!("{base}{path}");
+  let mut req = if method.eq_ignore_ascii_case("POST") {
+    let mut r = client.post(url);
+    if let Some(b) = body.as_ref() { r = r.body(b.clone()).header(reqwest::header::CONTENT_TYPE, "application/json"); }
+    r
+  } else {
+    client.get(url)
+  };
+  req = req.header(reqwest::header::COOKIE, cookie);
+  let response = req.send().await.map_err(|e| format!("请求失败：{e}"))?;
+  let status = response.status();
+  let text = response.text().await.map_err(|e| e.to_string())?;
+  if !status.is_success() {
+    return Err(qiang_http_error(status, &text));
+  }
+  if text.trim().is_empty() {
+    return Ok(serde_json::Value::Null);
+  }
+  serde_json::from_str(&text).map_err(|e| format!("解析响应失败：{e}"))
+}
+
+/// 拉取分配号画面单帧，返回 data:image/jpeg;base64,... 供前端 <img> 显示。
+/// 图片接口需要会话 Cookie，浏览器 <img> 无法带，故由 Rust 侧代理。
+#[tauri::command]
+async fn qiang_wall_jpg(
+  state: State<'_, Arc<QiangSessionState>>,
+  profile_id: String,
+) -> Result<String, String> {
+  use base64::Engine;
+  let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
+  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let enc = url::form_urlencoded::Serializer::new(String::new())
+    .append_pair("profileId", &profile_id).finish();
+  let url = format!("{base}/api/muse/desktop-wall.jpg?{enc}");
+  let response = client.get(url).header(reqwest::header::COOKIE, cookie)
+    .send().await.map_err(|e| format!("拉取画面失败：{e}"))?;
+  let status = response.status();
+  if !status.is_success() {
+    let text = response.text().await.unwrap_or_default();
+    return Err(qiang_http_error(status, &text));
+  }
+  let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+  let b64 = base64::engine::general_purpose::STANDARD.encode(bytes.as_ref());
+  Ok(format!("data:image/jpeg;base64,{b64}"))
+}
+
+/// 把 N 个号以原生 WebView2 平铺到主窗口（1/2/4 分屏）。
+/// uuids: 号 UUID 列表；cols: 每行几列。坐标按主窗口实际尺寸自动计算。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_tile(
+  app: tauri::AppHandle,
+  state: State<'_, Arc<QiangSessionState>>,
+  uuids: Vec<String>,
+  cols: usize,
+) -> Result<usize, String> {
+  use tauri::Manager;
+  let _ = &state;
+  let mgr = app.try_state::<Arc<SessionManager>>()
+    .ok_or_else(|| "号池未就绪".to_string())?;
+  let mgr = (*mgr).clone();
+  let win = app.get_window("main").ok_or_else(|| "主窗口不存在".to_string())?;
+  let phys = win.inner_size().map_err(|e| e.to_string())?;
+  let scale = win.scale_factor().unwrap_or(1.0);
+  if scale <= 0.0 { return Err("窗口缩放异常".to_string()); }
+  let (ww, wh) = (phys.width as f64 / scale, phys.height as f64 / scale);
+  // 顶部留出工作台工具区高度，左侧留出列表宽度
+  let (ox, oy) = (330.0_f64, 190.0_f64);
+  let (aw, ah) = ((ww - ox - 24.0).max(320.0), (wh - oy - 24.0).max(240.0));
+  let cols = cols.clamp(1, 2);
+  let rows = ((uuids.len() + cols - 1) / cols).max(1);
+  let (cw, ch) = (aw / cols as f64, ah / rows as f64);
+  let specs: Vec<session_manager::DesktopWebviewRectSpec> = uuids.into_iter().enumerate()
+    .map(|(i, uuid)| session_manager::DesktopWebviewRectSpec {
+      provider_id: "muse".to_string(), uuid,
+      x: ox + (i % cols) as f64 * cw,
+      y: oy + (i / cols) as f64 * ch,
+      width: cw - 6.0, height: ch - 6.0,
+      zoom_percent: None,
+    }).collect();
+  let n = specs.len();
+  mgr.set_extra_desktop_webviews(&app, specs, false).await?;
+  Ok(n)
+}
+
+/// 取消原生 WebView 平铺，回到图片预览模式。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_untile(app: tauri::AppHandle) -> Result<(), String> {
+  let mgr = app.try_state::<Arc<SessionManager>>()
+    .ok_or_else(|| "号池未就绪".to_string())?;
+  let mgr = (*mgr).clone();
+  mgr.set_extra_desktop_webviews(&app, Vec::new(), true).await
+}
+
+/// 下载原生号包：弹出保存框并把加密包写到用户选的路径。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_save_bundle(
+  app: tauri::AppHandle,
+  state: State<'_, Arc<QiangSessionState>>,
+) -> Result<bool, String> {
+  use tauri_plugin_dialog::DialogExt;
+  let text = qiang_fetch_bundle(state).await?;
+  let (sender, receiver) = tokio::sync::oneshot::channel();
+  app.dialog().file().save_file(move |path| { let _ = sender.send(path); });
+  let picked = receiver.await.map_err(|_| "无法打开保存框".to_string())?;
+  let Some(fp) = picked else { return Ok(false); };
+  let path = fp.into_path().map_err(|e| format!("路径无效：{e}"))?;
+  std::fs::write(&path, text.as_bytes()).map_err(|e| format!("保存失败：{e}"))?;
+  Ok(true)
+}
+
 /// 打开 qiang-ai 管理后台窗口（上号/分配/账号池），复用已登录的会话 Cookie。
 /// 仅管理员使用：成员端登录态本身无管理权限，接口会拒绝。
 #[tauri::command]
@@ -4106,6 +4235,14 @@ pub fn run() {
       qiang_fetch_accounts,
       qiang_fetch_bundle,
       qiang_logout,
+      qiang_api,
+      qiang_wall_jpg,
+      #[cfg(desktop)]
+      qiang_save_bundle,
+      #[cfg(desktop)]
+      qiang_tile,
+      #[cfg(desktop)]
+      qiang_untile,
       #[cfg(desktop)]
       qiang_open_admin,
       get_manager_state,

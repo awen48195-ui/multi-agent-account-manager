@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-api"
+description = "Enables the qiang_api command without any pre-configured scope."
+commands.allow = ["qiang_api"]
+
+[[permission]]
+identifier = "deny-qiang-api"
+description = "Denies the qiang_api command without any pre-configured scope."
+commands.deny = ["qiang_api"]

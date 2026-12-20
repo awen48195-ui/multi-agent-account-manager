@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-wall-jpg"
+description = "Enables the qiang_wall_jpg command without any pre-configured scope."
+commands.allow = ["qiang_wall_jpg"]
+
+[[permission]]
+identifier = "deny-qiang-wall-jpg"
+description = "Denies the qiang_wall_jpg command without any pre-configured scope."
+commands.deny = ["qiang_wall_jpg"]
