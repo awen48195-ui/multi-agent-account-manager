@@ -246,10 +246,10 @@ async fn qiang_tile(
   let scale = win.scale_factor().unwrap_or(1.0);
   if scale <= 0.0 { return Err("窗口缩放异常".to_string()); }
   let (ww, wh) = (phys.width as f64 / scale, phys.height as f64 / scale);
-  // 左侧偏移：多屏工作室（总览）传 0 铺满；账号池视图保留侧栏宽度。
-  // 顶部留出系统标题栏 + 顶栏（52px）。
+  // 左侧偏移：多屏工作室（总览）传 0 铺满；其它视图保留侧栏宽度。
+  // 顶部留出系统标题栏 + 两行顶栏（96px）+ 余量，确保原生窗口盖不住 tab/分屏控件。
   let ox = offset_x.unwrap_or(356.0_f64);
-  let oy = 62.0_f64;
+  let oy = 104.0_f64;
   let (aw, ah) = ((ww - ox - 24.0).max(320.0), (wh - oy - 24.0).max(240.0));
   let cols = cols.clamp(1, 2);
   let rows = ((uuids.len() + cols - 1) / cols).max(1);
