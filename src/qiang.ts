@@ -27,6 +27,8 @@ const state = {
   tab: "overview" as "overview" | "pool" | "add" | "assign",
   cols: 1 as 1 | 2 | 4,
   tiled: false,
+  // 当前在右侧原生窗口里打开的号 id
+  activeId: "" as string,
   images: {} as Record<string, string>,
   server: localStorage.getItem("qiang_server") || "https://awenai.cc",
   username: localStorage.getItem("qiang_username") || "",
@@ -49,7 +51,7 @@ function topbar(actions: string): string {
   return `<div class="topbar">
     <div class="brand"><div class="logo">Q</div><div>
       <h1>QiangAI 原生号池</h1>
-      <p>原生 WebView2 · 按分配数量动态显示 · 多号同时操作</p>
+      <p>左侧点号 · 右侧原生窗口 · 多号随时切换</p>
     </div></div>
     <div class="actions">${actions}</div>
   </div>`;
@@ -58,21 +60,23 @@ function topbar(actions: string): string {
 function renderLogin(): void {
   app.innerHTML = `<div class="shell">
     ${topbar("")}
-    <div class="panel login-wrap">
-      <h2>连接 QiangAI</h2>
-      <p class="sub">使用 qiang-ai 账号登录。客户端只拉取管理员分配给你的 Muse 号；分配几个，这里就显示几个。</p>
-      <form id="login-form">
-        <div class="field"><label for="server">QiangAI 地址</label>
-          <input id="server" name="server" autocomplete="off" value="${esc(state.server)}" required /></div>
-        <div class="field"><label for="username">账号</label>
-          <input id="username" name="username" autocomplete="username" value="${esc(state.username)}" required /></div>
-        <div class="field"><label for="password">密码</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" required /></div>
-        <div class="field"><label for="passphrase">原生包口令</label>
-          <input id="passphrase" name="passphrase" value="${esc(state.passphrase)}" required /></div>
-        <button class="btn" style="width:100%" type="submit" ${state.busy ? "disabled" : ""}>${state.busy ? "同步中…" : "连接并同步"}</button>
-        ${state.error ? `<div class="error">${esc(state.error)}</div>` : ""}
-      </form>
+    <div class="main">
+      <div class="panel login-wrap">
+        <h2>连接 QiangAI</h2>
+        <p class="sub">使用 qiang-ai 账号登录。客户端只拉取管理员分配给你的 Muse 号；分配几个，这里就显示几个。</p>
+        <form id="login-form">
+          <div class="field"><label for="server">QiangAI 地址</label>
+            <input id="server" name="server" autocomplete="off" value="${esc(state.server)}" required /></div>
+          <div class="field"><label for="username">账号</label>
+            <input id="username" name="username" autocomplete="username" value="${esc(state.username)}" required /></div>
+          <div class="field"><label for="password">密码</label>
+            <input id="password" name="password" type="password" autocomplete="new-password" required /></div>
+          <div class="field"><label for="passphrase">原生包口令</label>
+            <input id="passphrase" name="passphrase" value="${esc(state.passphrase)}" required /></div>
+          <button class="btn" style="width:100%" type="submit" ${state.busy ? "disabled" : ""}>${state.busy ? "同步中…" : "连接并同步"}</button>
+          ${state.error ? `<div class="error">${esc(state.error)}</div>` : ""}
+        </form>
+      </div>
     </div>
   </div>`;
   const form = document.querySelector<HTMLFormElement>("#login-form")!;
@@ -137,20 +141,48 @@ function tabsHtml(): string {
   ).join("")}</div>`;
 }
 
+/* 左侧账号列表板块：点任意号，右侧原生窗口切到该号 */
+function sidebarHtml(): string {
+  const items = state.windows.map((w) => `
+    <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
+      <div class="avatar">${esc((w.label || w.name || "号").slice(0, 2))}</div>
+      <div class="acct-main">
+        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.label || w.name)}</div>
+        <div class="acct-meta">${quotaText(w.quota)} · ${esc(w.email || "无邮箱")}</div>
+      </div>
+    </div>`).join("");
+  const actions = `
+    <button class="btn secondary" id="back-btn">← 返回工作台</button>
+    <div class="row">
+      <button class="btn ghost" id="refresh-btn">刷新</button>
+      <button class="btn ghost" id="logout-btn">退出</button>
+    </div>
+    <button class="btn ghost" id="dl-bundle">下载原生号包</button>
+    ${state.user?.role === "admin" ? `<button class="btn purple" id="open-admin-btn">管理后台（上号/分配）</button>` : ""}`;
+  return `<aside class="sidebar">
+    <div class="side-head">
+      <div class="side-title"><b>账号列表</b><span>${state.windows.length} 个号</span></div>
+      <div class="hint" style="margin-top:6px">点号 → 右侧出该号原生窗口 · 快捷键 Ctrl+Shift+Q 返回工作台</div>
+    </div>
+    <div class="side-list">${items || `<div class="hint" style="padding:12px">暂无分配号，让管理员分配后点刷新。</div>`}</div>
+    <div class="side-foot">${actions}</div>
+  </aside>`;
+}
+
 function renderWorkbench(): void {
   const wins = state.tab === "overview" ? sortByQuota(state.windows) : state.windows;
-  const actions = `
-    <button class="btn secondary" id="dl-bundle">下载原生号包</button>
-    <button class="btn ghost" id="refresh-btn">刷新</button>
-    <button class="btn ghost" id="logout-btn">退出</button>`;
+  const topActions = `<button class="btn ghost" id="help-btn">使用说明</button>`;
   app.innerHTML = `<div class="shell">
-    ${topbar(actions)}
-    <div class="main">
-      ${tabsHtml()}
-      ${state.tab === "overview" ? renderOverview(wins) : ""}
-      ${state.tab === "pool" ? renderPool() : ""}
-      ${state.tab === "add" ? renderAdd() : ""}
-      ${state.tab === "assign" ? renderAssign() : ""}
+    ${topbar(topActions)}
+    <div class="body">
+      ${sidebarHtml()}
+      <div class="main">
+        ${tabsHtml()}
+        ${state.tab === "overview" ? renderOverview(wins) : ""}
+        ${state.tab === "pool" ? renderPool() : ""}
+        ${state.tab === "add" ? renderAdd() : ""}
+        ${state.tab === "assign" ? renderAssign() : ""}
+      </div>
     </div>
   </div>`;
   bindWorkbench();
@@ -164,10 +196,10 @@ function renderOverview(wins: Win[]): string {
   const toolbar = `<div class="toolbar">${exit}
     <div class="tool-right">${seg}
       <button class="btn purple" id="smart-btn">⚡ 智能切号（额度最高）</button>
-      ${state.tiled ? `<button class="btn ghost" id="untile-btn">退出原生平铺</button>` : ""}
+      ${state.activeId || state.tiled ? `<button class="btn ghost" id="untile-btn">退出原生窗口</button>` : ""}
     </div></div>`;
   if (!wins.length) {
-    return toolbar + `<div class="empty">当前没有分配给你的 Muse 号。让管理员在「分配原生号」里分配，或点上方「刷新」。</div>`;
+    return toolbar + `<div class="empty">当前没有分配给你的 Muse 号。让管理员在「分配原生号」里分配，或点左侧「刷新」。</div>`;
   }
   const cells = wins.map((w) => {
     const img = state.images[w.id];
@@ -193,12 +225,14 @@ function renderOverview(wins: Win[]): string {
 
 function renderPool(): string {
   const wins = state.windows;
-  if (!wins.length) return `<div class="panel"><h3>账号池</h3><div class="hint">暂无分配号。让管理员分配，或点「刷新」。</div></div>`;
+  if (!wins.length) return `<div class="panel"><h3>账号池</h3><div class="hint">暂无分配号。让管理员分配，或点左侧「刷新」。</div></div>`;
   return `<div class="panel"><h3>账号池 · ${wins.length} 个号</h3>
     ${wins.map(w => `<div class="acct-row">
       <div class="avatar">${esc((w.label || w.name || "号").slice(0, 2))}</div>
       <div class="acct-main"><div class="acct-name">${esc(w.label || w.name)}</div>
-        <div class="acct-meta">${esc(w.email || "无邮箱")} · ${quotaText(w.quota)} · ${w.running ? "在线" : "离线"}</div></div>
+        <div class="acct-meta">${esc(w.email || "无邮箱")} · ${quotaText(w.quota)} · ${w.running ? "在线" : "离线"}</div>
+        <button class="btn secondary" style="margin-top:8px;padding:6px 10px;font-size:12px" data-native="${esc(w.id)}">原生打开</button>
+      </div>
     </div>`).join("")}
   </div>`;
 }
@@ -231,12 +265,17 @@ async function bindWorkbench(): Promise<void> {
       if (state.tab === "assign") void loadAssign();
     });
   });
-  document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
+  document.querySelector("#back-btn")?.addEventListener("click", () => void backToWorkbench());
   document.querySelector("#refresh-btn")?.addEventListener("click", () => void refreshWindows());
+  document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
+  document.querySelector("#open-admin-btn")?.addEventListener("click", () => void openAdmin());
+  document.querySelector("#help-btn")?.addEventListener("click", () => toast("左侧点号切窗口；Ctrl+Shift+Q 返回工作台；管理员在网页端上号分配"));
   document.querySelector("#logout-btn")?.addEventListener("click", () => {
+    // 先同步清掉内存会话，避免异步 backToWorkbench 结束后又把工作台渲染回来。
     void invoke("qiang_logout").catch(() => undefined);
+    void invoke("qiang_back").catch(() => undefined);
     state.user = null; state.assigned = []; state.accounts = []; state.windows = [];
-    state.error = ""; renderLogin();
+    state.activeId = ""; state.tiled = false; state.error = ""; renderLogin();
   });
   document.querySelectorAll<HTMLElement>("[data-cols]").forEach(el => {
     el.addEventListener("click", () => {
@@ -251,7 +290,7 @@ async function bindWorkbench(): Promise<void> {
     toast(`额度最高：${top.label || top.name}`);
     void openNative(top.id);
   });
-  document.querySelector("#untile-btn")?.addEventListener("click", () => void untile());
+  document.querySelector("#untile-btn")?.addEventListener("click", () => void backToWorkbench());
   document.querySelectorAll<HTMLElement>("[data-open]").forEach(el => {
     el.addEventListener("click", () => void loadImage(el.dataset.open!));
   });
@@ -311,13 +350,34 @@ async function downloadBundle(): Promise<void> {
   }
 }
 
+async function openAdmin(): Promise<void> {
+  try { await invoke("qiang_open_admin"); }
+  catch (e) { toast(`打开管理后台失败：${String(e)}`); }
+}
+
+/* 打开某号的原生窗口：清掉旧的平铺/前台状态，再把该号切到前台 */
 async function openNative(id: string): Promise<void> {
   const uuid = localUuidFor(id);
-  if (!uuid) return toast("该号还未同步到本地，请先点「重新同步」");
+  if (!uuid) return toast("该号还未同步到本地，请先点左侧「刷新」");
   try {
+    await invoke("qiang_back");
     await invoke("switch_account", { providerId: "muse", uuid });
-    toast("已打开原生 Muse 窗口");
+    state.activeId = id;
+    state.tiled = false;
+    renderWorkbench();
+    toast("右侧已切到该号原生窗口；点左侧其他号可随时切换");
   } catch (e) { toast(`打开失败：${String(e)}`); }
+}
+
+/* 返回工作台：把原生窗口全部收起，回到图片总览 */
+async function backToWorkbench(): Promise<void> {
+  try {
+    await invoke("qiang_back");
+    state.activeId = "";
+    state.tiled = false;
+    renderWorkbench();
+    toast("已返回工作台");
+  } catch (e) { toast(`返回失败：${String(e)}`); }
 }
 
 async function applyTile(): Promise<void> {
@@ -326,20 +386,13 @@ async function applyTile(): Promise<void> {
   if (!uuids.length) return toast("没有可平铺的号");
   const cols = state.cols === 1 ? 1 : 2;
   try {
+    await invoke("qiang_back");
     const n = await invoke<number>("qiang_tile", { uuids, cols });
     state.tiled = true;
+    state.activeId = "";
     toast(`已平铺 ${n} 个原生窗口`);
     renderWorkbench();
   } catch (e) { toast(`平铺失败：${String(e)}`); }
-}
-
-async function untile(): Promise<void> {
-  try {
-    await invoke("qiang_untile");
-    state.tiled = false;
-    toast("已退出原生平铺");
-    renderWorkbench();
-  } catch (e) { toast(`退出失败：${String(e)}`); }
 }
 
 async function loadAssign(): Promise<void> {
