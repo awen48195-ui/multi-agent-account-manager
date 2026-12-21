@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-set-download-dir"
+description = "Enables the qiang_set_download_dir command without any pre-configured scope."
+commands.allow = ["qiang_set_download_dir"]
+
+[[permission]]
+identifier = "deny-qiang-set-download-dir"
+description = "Denies the qiang_set_download_dir command without any pre-configured scope."
+commands.deny = ["qiang_set_download_dir"]
