@@ -557,7 +557,7 @@ async function bindWorkbench(): Promise<void> {
       try {
         // 先渲染新板块，再后台收起原生窗口：避免等 WebView 关闭造成切板块卡顿
         state.tab = next;
-        state.activeId = ""; state.focusId = ""; state.tiled = false;
+        state.activeId = ""; state.focusId = ""; state.tiled = false; state.maximizedId = "";
         if (next === "overview") clampTilePage();
         renderWorkbench();
         if (next !== "overview") void invoke("qiang_back").catch(() => undefined);
