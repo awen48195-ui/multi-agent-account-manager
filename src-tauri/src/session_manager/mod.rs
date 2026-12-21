@@ -3726,7 +3726,7 @@ impl SessionManager {
       .identifier
       .eq_ignore_ascii_case("com.qiangai.nativepool");
     let (left_pane_w, top_offset_w) = if is_qiang_native_pool {
-      (356.0 * zoom_x, 140.0 * zoom_y)
+      (356.0 * zoom_x, 104.0 * zoom_y)
     } else {
       (
         (locked.desktop_left_pane_width * zoom_x).clamp(0.0, (win_w - 240.0).max(0.0)),
