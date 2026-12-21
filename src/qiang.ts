@@ -46,6 +46,7 @@ const state = {
   search: "",
   addOpen: false,
   maximizedId: "",
+  focusId: "",
 };
 
 let workbenchKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
@@ -71,6 +72,7 @@ function topbar(actions: string, controls: string): string {
         <h1>QiangAI 原生号池</h1>
         <p>多屏工作室 · 账号池 · 一号一窗原生画质</p>
       </div></div>
+      ${tabsHtml()}
       <div class="actions">${actions}</div>
     </div>
     <div class="ctrl-row">${controls}</div>
@@ -97,7 +99,11 @@ function topControls(): string {
     <span class="page-label">${state.tilePage + 1}/${tilePageCount()}</span>
     <button id="next-page" class="btn ghost" style="border:0;border-radius:0">下一组 ›</button>
   </div>` : "";
-  return `${tabsHtml()}
+  const search = `<div class="ctrl-search">
+      <div class="side-search"><span>⌕</span><input id="account-search" type="search" placeholder="搜索账号、邮箱、备注…" value="${esc(state.search)}" /></div>
+      <button type="button" id="add-account-btn" title="添加新账号">+</button>
+    </div>`;
+  return `${search}
     <div class="tool-right">
       ${pager}
       ${split}
@@ -328,10 +334,6 @@ function sidebarHtml(): string {
   return `<aside class="sidebar">
     <div class="side-head">
       <div class="side-title"><b>账号池</b><span>${state.windows.length} 个号</span></div>
-      <div class="side-tools">
-        <div class="side-search"><span>⌕</span><input id="account-search" type="search" placeholder="搜索账号、邮箱、备注…" value="${esc(state.search)}" /></div>
-        <button type="button" id="add-account-btn" title="添加新账号">+</button>
-      </div>
     </div>
     <div class="side-list">${sideListHtml()}</div>
   </aside>`;
@@ -344,6 +346,7 @@ function renderWorkbench(): void {
   const showSidebar = state.tab === "pool";
   app.innerHTML = `<div class="shell">
     ${topbar(topActions(), topControls())}
+    ${activeLabelHtml(wins)}
     <div class="body ${showSidebar ? "" : "no-sidebar"}">
       ${showSidebar ? sidebarHtml() : ""}
       <div class="main ${state.tab === "overview" && state.tiled ? "tiled" : ""}">
@@ -372,7 +375,7 @@ function tileRects(count: number, colsOverride?: number): Array<{ x: number; y: 
   const cw = aw / cols, ch = ah / rows;
   return Array.from({ length: count }, (_, i) => {
     const x = ox + (i % cols) * cw + gap / 2;
-    const labelTop = oy + Math.floor(i / cols) * ch + 2;
+    const labelTop = oy + Math.floor(i / cols) * ch;
     return {
       x,
       y: labelTop + labelH,
@@ -407,8 +410,8 @@ function renderOverview(wins: Win[]): string {
           const maxBtn = state.maximizedId
             ? `<button type="button" data-restore-tile title="还原多屏">⤡ 还原</button>`
             : `<button type="button" data-maximize-tile="${esc(uuid)}" title="最大化此格">⛶ 最大化</button>`;
-          return `<div class="tile-label" style="left:${rect.x}px;top:${rect.labelTop}px;width:${rect.w}px">
-            <b>号${no}</b>
+          return `<div class="tile-label ${state.focusId === w.id ? "focused" : ""}" style="left:${rect.x}px;top:${rect.labelTop}px;width:${rect.w}px">
+            <b data-focus-tile="${esc(w.id)}" title="聚焦此号">号${no}</b>
             <span class="tile-mail">${esc(mail || title)}</span>
             <span class="tile-ip">${esc(ip)}</span>
             <button type="button" data-reload-tile="${esc(uuid)}" title="重载此格">⟳</button>
@@ -419,6 +422,21 @@ function renderOverview(wins: Win[]): string {
     : "";
   // 原生 WebView 直接铺在顶栏下方；标签只放在原生窗口上方的空隙里，不会被盖住。
   return `<div class="toolbar">${exit}</div>${labels}`;
+}
+
+/* 账号池 tab 下单号原生窗口的标题栏：号几 + 邮箱 + 出口 + 刷新，固定在原生窗口上方 */
+function activeLabelHtml(wins: Win[]): string {
+  if (state.tab !== "pool" || !state.activeId) return "";
+  const w = wins.find(x => x.id === state.activeId);
+  if (!w) return "";
+  const uuid = localUuidFor(w.id);
+  const no = wins.indexOf(w) + 1;
+  return `<div class="tile-label single-label" style="left:356px;right:24px;top:96px">
+    <b>号${no}</b>
+    <span class="tile-mail">${esc(w.email || w.alias || w.label || w.name)}</span>
+    <span class="tile-ip">${esc(w.exitIp || w.ip || "")}</span>
+    <button type="button" data-reload-tile="${esc(uuid)}" title="重载此号原生画面">⟳ 刷新</button>
+  </div>`;
 }
 
 /* 账号池在左侧常驻；右侧不再重复渲染账号列表（用户要求只保留左侧板块）。 */
@@ -486,7 +504,7 @@ async function bindWorkbench(): Promise<void> {
       try {
         // 先渲染新板块，再后台收起原生窗口：避免等 WebView 关闭造成切板块卡顿
         state.tab = next;
-        state.activeId = ""; state.tiled = false;
+        state.activeId = ""; state.focusId = ""; state.tiled = false;
         if (next === "overview") clampTilePage();
         renderWorkbench();
         if (next !== "overview") void invoke("qiang_back").catch(() => undefined);
@@ -529,6 +547,16 @@ async function bindWorkbench(): Promise<void> {
       void reloadTile(el.dataset.reloadTile || "");
     });
   });
+  document.querySelectorAll<HTMLElement>("[data-focus-tile]").forEach(el => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = el.dataset.focusTile || "";
+      state.focusId = id;
+      renderWorkbench();
+      const w = state.windows.find(x => x.id === id);
+      if (w) toast(`已聚焦：${w.alias || w.label || w.name}`);
+    });
+  });
   document.querySelectorAll<HTMLElement>("[data-maximize-tile]").forEach(el => {
     el.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -560,12 +588,23 @@ async function bindWorkbench(): Promise<void> {
   document.querySelector("#smart-btn")?.addEventListener("click", () => {
     const top = sortByQuota(state.windows)[0];
     if (!top) return toast("没有可用号");
-    toast(`额度最高：${top.alias || top.label || top.name}`);
-    // 智能切号 = 按额度排序后平铺前 N 个原生窗口
-    if (state.tab !== "overview") state.tab = "overview";
-    state.tilePage = 0;
-    renderWorkbench();
-    void applyTile();
+    state.focusId = top.id;
+    const label = top.alias || top.label || top.name;
+    toast(`额度最高：${label}（已高亮）`);
+    if (state.tab === "overview") {
+      // 多屏工作室：定位到该号所在页并高亮该格
+      const idx = sortByAccountNo(state.windows).findIndex(w => w.id === top.id);
+      state.tilePage = Math.max(0, Math.floor(idx / state.cols));
+      renderWorkbench();
+      void applyTile();
+    } else if (state.tab === "pool") {
+      // 账号池：直接打开该号原生窗口（不跳板块）
+      void openNative(top.id);
+    } else {
+      state.tab = "pool";
+      renderWorkbench();
+      void openNative(top.id);
+    }
   });
   document.querySelector("#untile-btn")?.addEventListener("click", () => void backToWorkbench());
   document.querySelectorAll<HTMLElement>("[data-open]").forEach(el => {
@@ -725,6 +764,7 @@ async function openNative(id: string): Promise<void> {
   if (!uuid) return toast("该号还未同步到本地，请先点左侧「刷新」");
   const seq = ++nativeOpenSeq;
   state.activeId = id;
+  state.focusId = id;
   state.tiled = false;
   renderWorkbench();
   toast("正在打开该号原生画面…");
