@@ -3359,7 +3359,7 @@ impl SessionManager {
 
   #[cfg_attr(not(desktop), allow(dead_code))]
   fn effective_max_warm_views(settings: &AppSettings) -> usize {
-    normalize_max_warm_desktop_views(settings.max_warm_desktop_views) as usize
+    normalize_max_warm_desktop_views(settings.max_warm_desktop_views).max(24) as usize
   }
 
   #[cfg(desktop)]

@@ -8,7 +8,7 @@ type AssignedResult = { accounts: AssignedAccount[] };
 type LocalAccount = {
   providerId: string; uuid: string; alias: string; proxyUrl: string | null; authState: string;
 };
-type ManagerState = { accounts: LocalAccount[] };
+type ManagerState = { accounts: LocalAccount[]; notice?: string | null };
 type Win = {
   id: string; name: string; label: string; running: boolean;
   quota: any; email: string; note: string; proxy: string; tz: string;
@@ -900,9 +900,10 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
       // 始终先收起旧的原生窗口（单号/平铺）再切目标号，避免上一个号的画面残留在账号池/多屏后面。
       await invoke("qiang_back").catch(() => undefined);
       if (seq !== nativeOpenSeq) return;
-      await invoke("switch_account", { providerId: "muse", uuid });
+      const snap = await invoke<ManagerState>("switch_account", { providerId: "muse", uuid });
       if (seq !== nativeOpenSeq) return;
-      toast("已切到该号原生窗口；点左侧其他号可随时切换");
+      if (snap && (snap as any).notice) toast(String((snap as any).notice));
+      else toast("已切到该号原生窗口；点左侧其他号可随时切换");
     } catch (e) { if (seq === nativeOpenSeq) toast(`打开失败：${String(e)}`); }
   })();
 }
@@ -1089,6 +1090,7 @@ async function importLocalAccountBundle(): Promise<void> {
   } catch { state.bundleDetail = new Map(); }
   const snapshot = await invoke<ManagerState>("get_manager_state");
   state.accounts = snapshot.accounts || [];
+  if (snapshot.notice) toast(snapshot.notice);
 }
 
 /* 新建号后只导入这一个新号：不再整包重导、不再排队预热全部号。

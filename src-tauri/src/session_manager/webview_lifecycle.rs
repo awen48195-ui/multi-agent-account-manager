@@ -2224,7 +2224,9 @@ impl SessionManager {
     let (proxy_url, timezone, provider_spec, desktop_bridge_js, badge_alias) = {
         let locked = self.inner.lock().await;
         if !Self::is_view_instance_valid(&locked, key, view_instance_id) {
-          return Ok(());
+          // 视图已被替换/清理：不要静默吞掉，给前端一个可见提示。
+          drop(locked);
+          return Err("该号窗口已失效，请重新点击该号".to_string());
         }
         let spec = resolve_provider(&key.provider_id)
           .ok_or_else(|| "未找到对应的服务配置".to_string())?;
@@ -2563,6 +2565,21 @@ impl SessionManager {
       .get(&key)
       .is_some_and(|entry| entry.paint_ready || entry.navigation_reached)
     {
+      return;
+    }
+    // 新号登录页：不要因一次加载失败就销毁窗口，保留原生画面让用户看到错误/重试。
+    let is_login_account = locked
+      .store
+      .accounts
+      .iter()
+      .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+      .is_some_and(|a| a.auth_state != crate::storage::AuthState::Authenticated);
+    if is_login_account {
+      if let Some(entry) = locked.warm_pool.get_mut(&key) {
+        let _ = entry.readiness.send_replace(Err(notice.to_owned()));
+      }
+      locked.notice = Some(notice.to_owned());
+      self.emit_snapshot(app, &Self::snapshot_from_locked(&locked));
       return;
     }
     if self.discard_desktop_view_locked(app, &mut locked, &key, view_instance_id, notice.to_owned()) {
