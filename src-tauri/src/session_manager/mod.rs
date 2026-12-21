@@ -3991,7 +3991,7 @@ impl SessionManager {
 
     // Windows：首次加载/未提交的前台号也立即铺到内容区，别让原生窗口一直藏着造成白屏。
     #[cfg(windows)]
-    if active_committed_label.is_none() && extra_rects.is_empty() {
+    if !has_active_committed && extra_rects.is_empty() {
       if let Some(loading_label) = active_loading_label.as_ref() {
         if right_phys > 1 && wv_height_phys > 1 {
           if let Some(loading_wv) = app.get_webview(loading_label) {
