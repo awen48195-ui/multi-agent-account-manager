@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>QiangAI 原生号池 v0.9.10</title>
+    <title>QiangAI 原生号池 v0.9.11</title>
     <style>
       :root {
         color-scheme: light;
@@ -166,6 +166,23 @@
       .assign-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
       .tag { display: inline-block; background: #eef2ff; color: #3730a3; border-radius: 7px; padding: 4px 9px; font-size: 12px; }
       .tag.warn { background: #fef2f2; color: #b91c1c; }
+      .remember { display: flex; align-items: center; gap: 8px; margin: -4px 0 14px; color: var(--muted); font-size: 12px; }
+      .remember input { width: 15px; height: 15px; accent-color: var(--accent); }
+      /* 多屏：深色间隙把每个原生画面框明显分开 */
+      .main.tiled { background: #1f2937; padding: 0; }
+      .main.tiled .toolbar { display: none; }
+      .tile-label {
+        position: fixed; z-index: 20; height: 30px; box-sizing: border-box;
+        display: flex; align-items: center; gap: 10px; padding: 0 10px;
+        color: #e5e7eb; font-size: 12px; pointer-events: auto;
+      }
+      .tile-label b { color: #fff; font-size: 13px; }
+      .tile-label span { flex: 1; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tile-label button {
+        border: 1px solid #4b5563; background: #374151; color: #fff;
+        border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer;
+      }
+      .tile-label button:hover { background: #4b5563; }
     </style>
   </head>
   <body>
