@@ -194,7 +194,18 @@ function localUuidFor(winId: string): string {
 function quotaText(q: any): string {
   if (!q) return "额度 —";
   if (typeof q === "string") return `额度 ${q}`;
-  // 兼容上号器/号包里各种额度字段：直接文本、剩余、已用、免费+额外
+  // 服务端 accounts.json 的实际结构：usedPercent / remainPercent / extraRemainText / resetText
+  const remain = q.remainPercent ?? q.remain ?? null;
+  const used = q.usedPercent ?? null;
+  const extra = q.extraRemainText ?? q.extraRemain ?? null;
+  if (remain !== null || used !== null) {
+    const parts: string[] = [];
+    if (remain !== null) parts.push(`剩余 ${remain}%`);
+    if (used !== null && remain === null) parts.push(`已用 ${used}%`);
+    if (extra) parts.push(`额外 ${extra}`);
+    return `额度 ${parts.join(" · ")}`;
+  }
+  // 兼容其它可能出现的结构
   const text = q.text ?? q.quotaText ?? q.label ?? null;
   if (text) return `额度 ${text}`;
   const free = q.free ?? q.freeQuota ?? q.daily ?? null;
@@ -205,8 +216,8 @@ function quotaText(q: any): string {
     if (bonus !== null) parts.push(`额外 ${bonus}`);
     return `额度 ${parts.join(" + ")}`;
   }
-  const used = q.remaining ?? q.left ?? q.used ?? q.remain ?? null;
-  return used !== null ? `额度 ${used}` : "额度 —";
+  const left = q.remaining ?? q.left ?? q.used ?? q.remain ?? null;
+  return left !== null ? `额度 ${left}` : "额度 —";
 }
 
 /* 账号池按「号1、号2、号3…」自然数字顺序排列 */
@@ -316,7 +327,10 @@ function renderWorkbench(): void {
 }
 
 function renderOverview(wins: Win[]): string {
-  const exit = `<div class="exit-status">出口：上号器${state.connected ? "已连接" : "未连接"} · <b>${wins.filter(w => w.running).length}</b> 个窗口在线 · ${state.tiled ? "原生画面已铺满（可直接在画面上操作）" : "正在载入原生画面…"}</div>`;
+  const pageInfo = wins.length > state.cols
+    ? ` · 第 ${state.tilePage + 1}/${tilePageCount()} 组（点顶部「下一组」或滚轮切换，可操作全部 ${wins.length} 个号）`
+    : "";
+  const exit = `<div class="exit-status">出口：上号器${state.connected ? "已连接" : "未连接"} · <b>${wins.filter(w => w.running).length}</b> 个窗口在线 · ${state.tiled ? "原生画面已铺满（可直接在画面上操作）" : "正在载入原生画面…"}${pageInfo}</div>`;
   if (!wins.length) {
     return `<div class="empty">当前没有分配给你的 Muse 号。让管理员在「分配原生号」里分配，或点「刷新」。</div>`;
   }
@@ -384,6 +398,22 @@ async function bindWorkbench(): Promise<void> {
   document.querySelector("#back-btn")?.addEventListener("click", () => void backToPool());
   document.querySelector("#prev-page")?.addEventListener("click", () => void cycleTile(-1));
   document.querySelector("#next-page")?.addEventListener("click", () => void cycleTile(1));
+  // 多屏工作室滚轮/左右键翻页，操作超过当前屏的号
+  const mainEl = document.querySelector<HTMLElement>(".main");
+  let wheelLock = 0;
+  mainEl?.addEventListener("wheel", (ev) => {
+    if (state.tab !== "overview" || tilePageCount() <= 1) return;
+    ev.preventDefault();
+    const now = Date.now();
+    if (now - wheelLock < 500) return;
+    wheelLock = now;
+    void cycleTile(ev.deltaY > 0 ? 1 : -1);
+  }, { passive: false });
+  window.addEventListener("keydown", (ev) => {
+    if (state.tab !== "overview" || tilePageCount() <= 1) return;
+    if (ev.key === "ArrowRight") void cycleTile(1);
+    else if (ev.key === "ArrowLeft") void cycleTile(-1);
+  });
   document.querySelector("#refresh-btn")?.addEventListener("click", () => void refreshWindows());
   document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
   document.querySelector("#help-btn")?.addEventListener("click", () => toast("上号/分配在 QiangAI 网页端「叠号」里操作，点「上号管理 → 原生池」唤起本客户端；多屏工作室点画面切号，Ctrl+Shift+Q 返回"));
@@ -559,16 +589,62 @@ async function loadAssign(): Promise<void> {
   if (!area) return;
   try {
     const data = await api("/api/muse/desktop-assignments");
-    const list = data.users || [];
-    const allWins = data.pool || [];
+    const list: any[] = data.users || [];
+    const allWins: any[] = data.pool || [];
+    const rows: any[] = data.assignments || [];
+    // profile_id -> user_id
+    const ownerOf = new Map<string, string>(rows.map(r => [String(r.profile_id), String(r.user_id)]));
+    const nameOf = (uid: string) => {
+      const u = list.find(x => String(x.id) === uid);
+      return u ? `${u.name} (${u.username})` : uid;
+    };
+    const winName = (pid: string) => {
+      const w = allWins.find(x => String(x.id) === pid);
+      return w ? (w.note || w.name || pid) : pid;
+    };
+
+    // 成员分配概览：谁配了哪些号、谁没配、各配了几个
+    const overview = list.map((u: any) => {
+      const uid = String(u.id);
+      const mine = rows.filter(r => String(r.user_id) === uid);
+      const badges = mine.length
+        ? mine.map(r => `<span class="tag">${esc(winName(String(r.profile_id)))} <b data-unassign="${esc(uid)}|${esc(r.profile_id)}" title="取消该号" style="cursor:pointer;color:#dc2626">×</b></span>`).join("")
+        : `<span class="tag warn">未配号</span>`;
+      return `<div class="assign-row">
+        <div class="assign-who"><b>${esc(u.name)}</b> <span class="muted">(${esc(u.username)})</span> · ${mine.length} 个号</div>
+        <div class="assign-badges">${badges}</div>
+        ${mine.length ? `<button class="btn ghost small" data-clear="${esc(uid)}">清空该成员分配</button>` : ""}
+      </div>`;
+    }).join("");
+
+    // 未分配的号（池子里没被任何成员占用的）
+    const freeWins = allWins.filter(w => !ownerOf.has(String(w.id)));
+    const freeHtml = freeWins.length
+      ? freeWins.map(w => `<span class="tag">${esc(w.note || w.name || w.id)}</span>`).join("")
+      : `<span class="muted">全部号都已分配</span>`;
+
     area.innerHTML = `
-      <div class="field"><label>成员</label><select id="assign-user">
-        ${list.map((u: any) => `<option value="${esc(u.id)}">${esc(u.name)} (${esc(u.username)})</option>`).join("")}
-      </select></div>
-      <div class="field"><label>分配号（勾选）</label>
-        <div>${allWins.map((w: Win) => `<label style="display:block;padding:6px 0"><input type="checkbox" class="assign-win" value="${esc(w.id)}" /> ${esc(w.label || w.name)}</label>`).join("")}</div>
+      <div class="panel"><h4>分配概览</h4>
+        <div class="hint">点号后面的 × 取消该号 · 点"清空"取消该成员全部分配 · 一号一人不重叠</div>
+        ${overview || `<div class="hint">暂无成员</div>`}
       </div>
-      <button class="btn" id="assign-save">保存分配</button>`;
+      <div class="panel" style="margin-top:12px"><h4>未分配的号</h4>
+        <div class="assign-badges">${freeHtml}</div>
+      </div>
+      <div class="panel" style="margin-top:12px"><h4>更改 / 新增分配</h4>
+        <div class="field"><label>成员</label><select id="assign-user">
+          ${list.map((u: any) => `<option value="${esc(u.id)}">${esc(u.name)} (${esc(u.username)})</option>`).join("")}
+        </select></div>
+        <div class="field"><label>分配号（勾选，保存会覆盖该成员原有分配）</label>
+          <div>${allWins.map((w: any) => {
+            const owner = ownerOf.get(String(w.id));
+            const ownerTxt = owner ? ` · 当前: ${esc(nameOf(owner))}` : "";
+            return `<label style="display:block;padding:6px 0"><input type="checkbox" class="assign-win" value="${esc(w.id)}" /> ${esc(w.note || w.name || w.id)}${ownerTxt}</label>`;
+          }).join("")}</div>
+        </div>
+        <button class="btn" id="assign-save">保存分配</button>
+      </div>`;
+
     document.querySelector("#assign-save")?.addEventListener("click", async () => {
       const userId = (document.querySelector<HTMLSelectElement>("#assign-user")?.value || "");
       const ids = [...document.querySelectorAll<HTMLInputElement>(".assign-win:checked")].map(el => el.value);
@@ -576,8 +652,32 @@ async function loadAssign(): Promise<void> {
       try {
         await api("/api/muse/desktop-assignments", "POST", { userId, profileIds: ids });
         toast("已保存分配");
-        void refreshWindows();
+        void loadAssign();
       } catch (e) { toast(`保存失败：${String(e)}`); }
+    });
+    // 取消单个号：从该成员现有分配里去掉这个号，再整体保存
+    area.querySelectorAll<HTMLElement>("[data-unassign]").forEach(el => {
+      el.addEventListener("click", async () => {
+        const [uid, pid] = (el.dataset.unassign || "").split("|");
+        const remain = rows.filter(r => String(r.user_id) === uid && String(r.profile_id) !== pid).map(r => String(r.profile_id));
+        try {
+          await api("/api/muse/desktop-assignments", "POST", { userId: uid, profileIds: remain });
+          toast("已取消该号分配");
+          void loadAssign();
+        } catch (e) { toast(`取消失败：${String(e)}`); }
+      });
+    });
+    // 清空某成员全部分配
+    area.querySelectorAll<HTMLElement>("[data-clear]").forEach(el => {
+      el.addEventListener("click", async () => {
+        const uid = el.dataset.clear || "";
+        if (!confirm(`确认清空 ${nameOf(uid)} 的全部分配？`)) return;
+        try {
+          await api("/api/muse/desktop-assignments", "POST", { userId: uid, profileIds: [] });
+          toast("已清空分配");
+          void loadAssign();
+        } catch (e) { toast(`清空失败：${String(e)}`); }
+      });
     });
   } catch (e) { area.innerHTML = `<div class="error">加载失败：${esc(String(e))}</div>`; }
 }
