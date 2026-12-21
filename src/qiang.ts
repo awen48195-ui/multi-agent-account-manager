@@ -28,8 +28,10 @@ const state = {
   connected: false,
   busy: false,
   error: "",
-  tab: "overview" as "overview" | "pool" | "add" | "assign",
+  tab: "pool" as "overview" | "pool" | "add" | "assign",
   cols: 1 as 1 | 2 | 4,
+  tilePage: 0,
+  switching: false,
   tiled: false,
   // 当前在右侧原生窗口里打开的号 id
   activeId: "" as string,
@@ -68,7 +70,7 @@ function topbar(actions: string, controls: string): string {
 
 /* 顶栏操作按钮：工作台状态下统一放这里 */
 function topActions(): string {
-  return `<button class="btn ghost" id="back-btn">← 返回工作台</button>
+  return `<button class="btn ghost" id="back-btn">← 返回账号池</button>
     <button class="btn ghost" id="refresh-btn">刷新</button>
     <button class="btn ghost" id="dl-bundle">下载原生号包</button>
     <button class="btn ghost" id="logout-btn">退出</button>
@@ -80,11 +82,26 @@ function topControls(): string {
   const seg = `<div class="seg">
     ${[1, 2, 4].map(n => `<button data-cols="${n}" class="${state.cols === n ? "active" : ""}">${n}分屏</button>`).join("")}
   </div>`;
+  const pager = state.tab === "overview" ? `<div class="seg">
+    <button id="prev-page" class="btn ghost" style="border:0;border-radius:0">‹ 上一组</button>
+    <span class="page-label">${state.tilePage + 1}/${tilePageCount()}</span>
+    <button id="next-page" class="btn ghost" style="border:0;border-radius:0">下一组 ›</button>
+  </div>` : "";
   return `${tabsHtml()}
     <div class="tool-right">
+      ${pager}
       ${seg}
       <button class="btn purple" id="smart-btn">⚡ 智能切号（额度最高）</button>
     </div>`;
+}
+
+function tilePageCount(): number {
+  if (!state.windows.length) return 1;
+  return Math.max(1, Math.ceil(state.windows.length / state.cols));
+}
+function clampTilePage(): void {
+  const max = tilePageCount() - 1;
+  state.tilePage = Math.max(0, Math.min(max, state.tilePage));
 }
 
 /* 登录页只更新按钮/错误文字，不重建表单，避免输入中被清空 */
@@ -192,6 +209,19 @@ function quotaText(q: any): string {
   return used !== null ? `额度 ${used}` : "额度 —";
 }
 
+/* 账号池按「号1、号2、号3…」自然数字顺序排列 */
+function accountNo(w: Win): number {
+  const s = String(w.alias || w.label || w.name || w.id || "");
+  const m = s.match(/(\d+)/);
+  return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+}
+function accountName(w: Win): string {
+  return String(w.alias || w.label || w.name || w.id || "");
+}
+function sortByAccountNo(wins: Win[]): Win[] {
+  return [...wins].sort((a, b) => accountNo(a) - accountNo(b) || accountName(a).localeCompare(accountName(b), "zh-CN"));
+}
+
 /* 从本地号包补全窗口信息：编号(alias)、出口IP、邮箱、额度。
    服务端 desktop-windows 只给 id/name/running/label，富信息在号包里。 */
 function enrichWindow(w: Win): Win {
@@ -248,7 +278,7 @@ function tabsHtml(): string {
 
 /* 账号池板块：点任意号，右侧原生窗口切到该号 */
 function sidebarHtml(): string {
-  const items = state.windows.map((w) => `
+  const items = sortByAccountNo(state.windows).map((w) => `
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
       <div class="avatar">${esc((w.alias || w.label || w.name || "号").slice(0, 2))}</div>
       <div class="acct-main">
@@ -266,13 +296,14 @@ function sidebarHtml(): string {
 }
 
 function renderWorkbench(): void {
-  const wins = state.tab === "overview" ? sortByQuota(state.windows) : state.windows;
-  // 多屏工作室（总览）：隐藏左侧账号池，原生画面铺满整屏
-  const isOverview = state.tab === "overview";
+  clampTilePage();
+  const wins = sortByAccountNo(state.windows);
+  // 只有「账号池」tab 显示左侧账号池；多屏/添加/分配都铺满
+  const showSidebar = state.tab === "pool";
   app.innerHTML = `<div class="shell">
     ${topbar(topActions(), topControls())}
-    <div class="body ${isOverview ? "no-sidebar" : ""}">
-      ${isOverview ? "" : sidebarHtml()}
+    <div class="body ${showSidebar ? "" : "no-sidebar"}">
+      ${showSidebar ? sidebarHtml() : ""}
       <div class="main">
         ${state.tab === "overview" ? renderOverview(wins) : ""}
         ${state.tab === "pool" ? renderPool() : ""}
@@ -332,18 +363,27 @@ function renderAssign(): string {
 
 async function bindWorkbench(): Promise<void> {
   document.querySelectorAll<HTMLElement>("[data-tab]").forEach(el => {
-    el.addEventListener("click", () => {
-      const prev = state.tab;
-      state.tab = el.dataset.tab as any;
-      // 离开总览先收起原生窗口，避免盖住其它 tab 的 HTML 内容
-      if (prev === "overview" && state.tab !== "overview") void backToWorkbench();
-      renderWorkbench();
-      if (state.tab === "assign") void loadAssign();
-      // 进入总览自动平铺原生画面（像叠号器一样，无需点卡片）
-      if (state.tab === "overview") void ensureAutoTile();
+    el.addEventListener("click", async () => {
+      if (state.switching) return;
+      const next = el.dataset.tab as typeof state.tab;
+      if (next === state.tab) return;
+      state.switching = true;
+      try {
+        // 先收起原生窗口再切 tab，避免原生窗口残留造成卡顿/遮挡
+        if (state.tiled || state.activeId) await hideNativeViews();
+        state.tab = next;
+        if (next === "overview") clampTilePage();
+        renderWorkbench();
+        if (next === "assign") void loadAssign();
+        if (next === "overview") void ensureAutoTile();
+      } finally {
+        state.switching = false;
+      }
     });
   });
-  document.querySelector("#back-btn")?.addEventListener("click", () => void backToWorkbench());
+  document.querySelector("#back-btn")?.addEventListener("click", () => void backToPool());
+  document.querySelector("#prev-page")?.addEventListener("click", () => void cycleTile(-1));
+  document.querySelector("#next-page")?.addEventListener("click", () => void cycleTile(1));
   document.querySelector("#refresh-btn")?.addEventListener("click", () => void refreshWindows());
   document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
   document.querySelector("#help-btn")?.addEventListener("click", () => toast("上号/分配在 QiangAI 网页端「叠号」里操作，点「上号管理 → 原生池」唤起本客户端；多屏工作室点画面切号，Ctrl+Shift+Q 返回"));
@@ -352,11 +392,13 @@ async function bindWorkbench(): Promise<void> {
     void invoke("qiang_logout").catch(() => undefined);
     void invoke("qiang_back").catch(() => undefined);
     state.user = null; state.assigned = []; state.accounts = []; state.windows = [];
-    state.activeId = ""; state.tiled = false; state.busy = false; state.error = ""; renderLogin();
+    state.activeId = ""; state.tiled = false; state.tilePage = 0; state.tab = "pool";
+    state.busy = false; state.error = ""; renderLogin();
   });
   document.querySelectorAll<HTMLElement>("[data-cols]").forEach(el => {
     el.addEventListener("click", () => {
       state.cols = Number(el.dataset.cols) as 1 | 2 | 4;
+      state.tilePage = 0;
       renderWorkbench();
       // 切分屏立即重新平铺（总览下），2/4 分屏会铺不同数量的原生窗口
       if (state.tab === "overview") void applyTile();
@@ -368,6 +410,7 @@ async function bindWorkbench(): Promise<void> {
     toast(`额度最高：${top.alias || top.label || top.name}`);
     // 智能切号 = 按额度排序后平铺前 N 个原生窗口
     if (state.tab !== "overview") state.tab = "overview";
+    state.tilePage = 0;
     renderWorkbench();
     void applyTile();
   });
@@ -460,19 +503,42 @@ async function openNative(id: string): Promise<void> {
   } catch (e) { toast(`打开失败：${String(e)}`); }
 }
 
-/* 返回工作台：把原生窗口全部收起，回到图片总览 */
-async function backToWorkbench(): Promise<void> {
+/* 只收起原生窗口，不渲染页面：切 tab 时先调用，避免残留遮挡/卡顿 */
+async function hideNativeViews(): Promise<void> {
   try {
     await invoke("qiang_back");
     state.activeId = "";
     state.tiled = false;
-    renderWorkbench();
-    toast("已返回工作台");
-  } catch (e) { toast(`返回失败：${String(e)}`); }
+  } catch (e) { toast(`收起原生窗口失败：${String(e)}`); }
+}
+
+/* 返回账号池（工作台）：明确回到账号池 tab，而不是停在添加/分配页 */
+async function backToPool(): Promise<void> {
+  await hideNativeViews();
+  state.tab = "pool";
+  state.tilePage = 0;
+  renderWorkbench();
+  toast("已回到账号池");
+}
+
+/* 兼容旧调用：返回工作台 = 回到账号池 */
+async function backToWorkbench(): Promise<void> {
+  await backToPool();
+}
+
+async function cycleTile(delta: number): Promise<void> {
+  if (state.tab !== "overview") return;
+  clampTilePage();
+  const max = tilePageCount() - 1;
+  state.tilePage = (state.tilePage + delta + max + 1) % (max + 1);
+  await applyTile();
 }
 
 async function applyTile(): Promise<void> {
-  const wins = sortByQuota(state.windows).slice(0, state.cols);
+  clampTilePage();
+  const ordered = sortByAccountNo(state.windows);
+  const start = state.tilePage * state.cols;
+  const wins = ordered.slice(start, start + state.cols);
   const uuids = wins.map(w => localUuidFor(w.id)).filter(Boolean);
   if (!uuids.length) return toast("没有可平铺的号");
   const cols = state.cols === 1 ? 1 : 2;
@@ -483,7 +549,7 @@ async function applyTile(): Promise<void> {
     const n = await invoke<number>("qiang_tile", { uuids, cols, offsetX });
     state.tiled = true;
     state.activeId = "";
-    toast(`已平铺 ${n} 个原生窗口`);
+    toast(`已平铺 ${n} 个原生窗口（第 ${state.tilePage + 1}/${tilePageCount()} 组）`);
     renderWorkbench();
   } catch (e) { toast(`平铺失败：${String(e)}`); }
 }
@@ -540,6 +606,10 @@ async function syncAccounts(): Promise<void> {
     state.accounts = snapshot.accounts || [];
     state.busy = false;
     setLoginBusy(false);
+    // 登录完成后默认进入账号池，并清掉任何残留原生窗口
+    state.tab = "pool";
+    state.tilePage = 0;
+    await hideNativeViews();
     await refreshWindows();
     toast(`已同步 ${state.assigned.length} 个分配号`);
   } catch (e) {
@@ -549,14 +619,14 @@ async function syncAccounts(): Promise<void> {
   }
 }
 
-// QiangAI 网页「上号管理 → 原生池」深链唤起：回到多屏工作室并自动平铺
+// QiangAI 网页「上号管理 → 原生池」深链唤起：回到账号池
 void listen("qiang://pool", () => {
   if (!state.user) return;
-  state.tab = "overview";
+  state.tab = "pool";
+  state.tilePage = 0;
   state.activeId = "";
   state.tiled = false;
   renderWorkbench();
-  void ensureAutoTile();
 });
 
 // 启动
