@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>QiangAI 原生号池 v0.9.19</title>
+    <title>QiangAI 原生号池 v0.9.20</title>
     <style>
       :root {
         color-scheme: light;
@@ -219,6 +219,15 @@
       .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
       .modal-head b { font-size: 16px; }
       .modal-head button { border: 0; background: transparent; font-size: 22px; color: var(--muted); cursor: pointer; }
+      .bundle-tools { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+      .bundle-list { max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
+      .bundle-row { display: grid; grid-template-columns: 24px 70px 1fr 130px; gap: 8px; align-items: center; padding: 9px 10px; border-bottom: 1px solid var(--border); font-size: 12px; cursor: pointer; }
+      .bundle-row:last-child { border-bottom: 0; }
+      .bundle-row:hover { background: #f2f6fd; }
+      .bundle-row input { width: 15px; height: 15px; accent-color: var(--accent); }
+      .bundle-row span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bundle-row em { color: var(--muted); font-style: normal; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bundle-foot { display: flex; justify-content: flex-end; margin-top: 12px; }
     </style>
   </head>
   <body>
