@@ -238,8 +238,7 @@ function quotaBarsHtml(q: any): string {
       <div class="quota-bar ${extraClass}"><i style="width:${used === null ? 0 : used}%"></i></div>
       <b>${used === null ? "—" : `${used}%`}</b>
     </div>`;
-  return `<div class="quota-bars">${cell(freeLabel, freeUsed, "")}${cell(extraLabel, extraUsed, "extra")}</div>
-    ${reset || extra ? `<div class="quota-sub">${esc([reset, extra].filter(Boolean).join(" · "))}</div>` : ""}`;
+  return `<div class="quota-bars" ${reset || extra ? `title="${esc([reset, extra].filter(Boolean).join(" · "))}"` : ""}>${cell(freeLabel, freeUsed, "")}${cell(extraLabel, extraUsed, "extra")}</div>`;
 }
 
 /* 账号池按「号1、号2、号3…」自然数字顺序排列 */
@@ -321,9 +320,9 @@ function sideListHtml(): string {
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
       <div class="avatar">${esc((w.alias || w.label || w.name || "号").slice(0, 2))}</div>
       <div class="acct-main">
-        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.alias || w.label || w.name)}</div>
+        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.email || w.alias || w.label || w.name || "无邮箱")}</div>
         ${quotaBarsHtml(w.quota)}
-        <div class="acct-meta">${esc(w.email || "无邮箱")}${w.ip ? `<br>出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : ""}</div>
+        <div class="acct-meta">${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</div>
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
       </div>
     </div>`).join("");
