@@ -42,6 +42,7 @@ const state = {
   username: localStorage.getItem("qiang_username") || "",
   passphrase: localStorage.getItem("qiang_passphrase") || "Muse@2026Share",
   rememberPass: localStorage.getItem("qiang_remember_pass") !== "0",
+  notes: JSON.parse(localStorage.getItem("qiang_notes") || "{}") as Record<string, string>,
 };
 
 let workbenchKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
@@ -203,33 +204,32 @@ function localUuidFor(winId: string): string {
   const acc = state.accounts.find((a) => a.providerId === "muse" && a.alias === winId);
   return acc?.uuid || "";
 }
-function quotaText(q: any): string {
-  if (!q) return "额度 —";
-  if (typeof q === "string") return `额度 ${q}`;
-  // 服务端 accounts.json 的实际结构：usedPercent / remainPercent / extraRemainText / resetText
-  const remain = q.remainPercent ?? q.remain ?? null;
-  const used = q.usedPercent ?? null;
-  const extra = q.extraRemainText ?? q.extraRemain ?? null;
-  if (remain !== null || used !== null) {
-    const parts: string[] = [];
-    if (remain !== null) parts.push(`剩余 ${remain}%`);
-    if (used !== null && remain === null) parts.push(`已用 ${used}%`);
-    if (extra) parts.push(`额外 ${extra}`);
-    return `额度 ${parts.join(" · ")}`;
-  }
-  // 兼容其它可能出现的结构
-  const text = q.text ?? q.quotaText ?? q.label ?? null;
-  if (text) return `额度 ${text}`;
-  const free = q.free ?? q.freeQuota ?? q.daily ?? null;
-  const bonus = q.bonus ?? q.bonusQuota ?? q.extra ?? null;
-  if (free !== null || bonus !== null) {
-    const parts: string[] = [];
-    if (free !== null) parts.push(`免费 ${free}`);
-    if (bonus !== null) parts.push(`额外 ${bonus}`);
-    return `额度 ${parts.join(" + ")}`;
-  }
-  const left = q.remaining ?? q.left ?? q.used ?? q.remain ?? null;
-  return left !== null ? `额度 ${left}` : "额度 —";
+function pct(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
+}
+
+/* 免费额度 / 额外额度分开显示，两条进度条放同一排 */
+function quotaBarsHtml(q: any): string {
+  if (!q) return `<div class="quota-bars"><span class="muted">额度 —</span></div>`;
+  let raw = q;
+  if (typeof raw === "string") raw = { quotaText: raw };
+  const freeUsed = pct(raw.planUsedPercent ?? raw.usedPercent ??
+    (raw.remainPercent !== undefined ? 100 - Number(raw.remainPercent) : null) ??
+    (String(raw.quotaText || raw.text || "").match(/(\d+(?:\.\d+)?)\s*%/) || [])[1]);
+  const extraUsed = pct(raw.extraUsedPercent ?? null);
+  const freeLabel = String(raw.planLabel || "免费版");
+  const extraLabel = String(raw.extraLabel || "额外").replace(/的使用额度/, "额外");
+  const reset = String(raw.planSubtext || raw.resetText || "");
+  const extra = String(raw.extraValue || raw.extraRemainText || raw.extraRemain || "");
+  const cell = (label: string, used: number | null, extraClass: string) => `
+    <div class="quota-cell">
+      <span class="quota-label">${esc(label)}</span>
+      <div class="quota-bar ${extraClass}"><i style="width:${used === null ? 0 : used}%"></i></div>
+      <b>${used === null ? "—" : `${used}%`}</b>
+    </div>`;
+  return `<div class="quota-bars">${cell(freeLabel, freeUsed, "")}${cell(extraLabel, extraUsed, "extra")}</div>
+    ${reset || extra ? `<div class="quota-sub">${esc([reset, extra].filter(Boolean).join(" · "))}</div>` : ""}`;
 }
 
 /* 账号池按「号1、号2、号3…」自然数字顺序排列 */
@@ -268,13 +268,14 @@ function enrichWindow(w: Win): Win {
   }
   // 邮箱：bundle 优先，其次窗口/分配
   const email = detail.email || w.email || assigned?.email || "";
-  // 额度：bundle.quota 优先，其次窗口 quota，最后号包
+  // 额度：bundle.quota 优先，其次窗口 quota，最后本地号包富信息（含免费/额外百分比）
   let quota = detail.quota ?? w.quota;
   if (!quota && acc) {
     const a = acc as any;
-    quota = a.quotaText || a.quotaDetail || a.quotaPercent || null;
+    quota = a.quotaDetail || a.quotaText || a.quotaPercent || null;
   }
-  return { ...w, alias, ip, exitLine, exitIp, exitLabel, email, quota, label: alias, name: alias };
+  const note = String(detail.note || w.note || "");
+  return { ...w, alias, ip, exitLine, exitIp, exitLabel, email, note, quota, label: alias, name: alias };
 }
 function sortByQuota(wins: Win[]): Win[] {
   const score = (w: Win) => {
@@ -306,7 +307,9 @@ function sidebarHtml(): string {
       <div class="avatar">${esc((w.alias || w.label || w.name || "号").slice(0, 2))}</div>
       <div class="acct-main">
         <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.alias || w.label || w.name)}</div>
-        <div class="acct-meta">${quotaText(w.quota)}<br>${esc(w.email || "无邮箱")}${w.ip ? `<br>出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : ""}</div>
+        ${quotaBarsHtml(w.quota)}
+        <div class="acct-meta">${esc(w.email || "无邮箱")}${w.ip ? `<br>出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : ""}</div>
+        <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
       </div>
     </div>`).join("");
   return `<aside class="sidebar">
@@ -509,6 +512,19 @@ async function bindWorkbench(): Promise<void> {
   });
   document.querySelectorAll<HTMLElement>("[data-native]").forEach(el => {
     el.addEventListener("click", (ev) => { ev.stopPropagation(); void openNative(el.dataset.native!); });
+  });
+  document.querySelectorAll<HTMLElement>("[data-note]").forEach(el => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = el.dataset.note || "";
+      const current = state.notes[id] || state.windows.find(w => w.id === id)?.note || "";
+      const next = window.prompt("给这个号写备注（只保存在本机）", current);
+      if (next === null) return;
+      const value = next.trim().slice(0, 100);
+      if (value) state.notes[id] = value; else delete state.notes[id];
+      localStorage.setItem("qiang_notes", JSON.stringify(state.notes));
+      renderWorkbench();
+    });
   });
   document.querySelectorAll<HTMLElement>("[data-copy]").forEach(el => {
     el.addEventListener("click", (ev) => {
