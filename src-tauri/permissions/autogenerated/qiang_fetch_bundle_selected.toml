@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-fetch-bundle-selected"
+description = "Enables the qiang_fetch_bundle_selected command without any pre-configured scope."
+commands.allow = ["qiang_fetch_bundle_selected"]
+
+[[permission]]
+identifier = "deny-qiang-fetch-bundle-selected"
+description = "Denies the qiang_fetch_bundle_selected command without any pre-configured scope."
+commands.deny = ["qiang_fetch_bundle_selected"]

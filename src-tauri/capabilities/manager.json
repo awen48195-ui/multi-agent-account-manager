@@ -134,6 +134,8 @@
     "allow-qiang-wall-jpg",
     "allow-qiang-save-bundle",
     "allow-qiang-import-bundle",
+    "allow-qiang-import-bundle-text",
+    "allow-qiang-fetch-bundle-selected",
     "allow-qiang-tile",
     "allow-qiang-untile",
     "allow-qiang-back",

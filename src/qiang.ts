@@ -766,7 +766,7 @@ async function bindWorkbench(): Promise<void> {
       state.addOpen = false;
       renderWorkbench();
       toast(`已创建 ${actualName}，正在打开原生登录页…`);
-      await syncAccounts(newId);
+      await openNewAccountFast(newId, actualName);
     } catch (e) {
       state.addBusy = false;
       if (submit) { submit.disabled = false; submit.textContent = "创建并弹出登录"; }
@@ -859,8 +859,7 @@ async function maximizeTile(uuid: string): Promise<void> {
   toast("正在放大此格…");
   void (async () => {
     try {
-      await invoke("qiang_back");
-      if (seq !== tileApplySeq) return;
+      // qiang_tile 自己会更新平铺布局并隐藏不在网格里的旧窗口，不必先 qiang_back
       await invoke("qiang_tile", { uuids: [uuid], cols: 1, offsetX: 0 });
       if (seq !== tileApplySeq) return;
       toast("已最大化此格；点标签栏「⤡ 还原」回到多屏");
@@ -885,11 +884,14 @@ async function ensureAutoTile(): Promise<void> {
   await applyTile();
 }
 
-/* 打开某号的原生窗口：先立刻刷新界面，再在后台收起旧窗口/切号，避免等待 WebView 造成卡顿 */
-async function openNative(id: string): Promise<void> {
-  const uuid = localUuidFor(id);
+/* 打开某号的原生窗口：先立刻刷新界面，再后台切号。
+   只有从多屏平铺切过来才需要 qiang_back 清掉平铺；从账号池单号切号时
+   switch_account 自己会隐藏旧窗口，省掉一次往返，点哪个出哪个。 */
+async function openNative(id: string, directUuid = ""): Promise<void> {
+  const uuid = directUuid || localUuidFor(id);
   if (!uuid) return toast("该号还未同步到本地，请先点左侧「刷新」");
   const seq = ++nativeOpenSeq;
+  const needClearTiles = state.tiled;
   state.activeId = id;
   state.focusId = id;
   state.tiled = false;
@@ -897,14 +899,9 @@ async function openNative(id: string): Promise<void> {
   const acc = state.accounts.find(a => a.uuid === uuid);
   if (acc && acc.authState === "logged_out") toast("这是新号，请在原生画面手动输入邮箱密码登录");
   else toast("正在打开该号原生画面…");
-  // 学叠号器「点哪个出哪个」：先收起平铺/旧窗口（不等待），紧接着发起切号。
-  // 后端 switch_account 对已预热窗口是 InstantWarm 秒切；两个调用并行发出，
-  // 不再串行 await qiang_back 等所有 WebView 关闭后才开始切号。
   void (async () => {
     try {
-      await Promise.all([
-        invoke("qiang_back").catch(() => undefined),
-      ]);
+      if (needClearTiles) await invoke("qiang_back").catch(() => undefined);
       if (seq !== nativeOpenSeq) return;
       await invoke("switch_account", { providerId: "muse", uuid });
       if (seq !== nativeOpenSeq) return;
@@ -959,9 +956,7 @@ async function applyTile(): Promise<void> {
   toast("正在铺开原生画面…");
   void (async () => {
     try {
-      await invoke("qiang_back");
-      if (seq !== tileApplySeq) return;
-      // 多屏工作室（总览）隐藏了左侧账号池，从 x=0 铺满整屏
+      // 直接重设平铺：qiang_tile 内部会重新布局并隐藏旧格子，省掉一次 qiang_back 往返
       const offsetX = state.tab === "overview" ? 0 : 356;
       const n = await invoke<number>("qiang_tile", { uuids, cols, offsetX });
       if (seq !== tileApplySeq) return;
@@ -1097,6 +1092,26 @@ async function importLocalAccountBundle(): Promise<void> {
   } catch { state.bundleDetail = new Map(); }
   const snapshot = await invoke<ManagerState>("get_manager_state");
   state.accounts = snapshot.accounts || [];
+}
+
+/* 新建号后只导入这一个新号：不再整包重导、不再排队预热全部号。
+   这是「点创建就立刻弹原生登录页」的关键路径。 */
+async function openNewAccountFast(newId: string, label: string): Promise<void> {
+  try {
+    const bundleText = await invoke<string>("qiang_fetch_bundle_selected", { ids: [newId] });
+    await invoke("qiang_import_bundle_text", { bundleText, passphrase: state.passphrase });
+    const snap = await invoke<ManagerState>("get_manager_state");
+    state.accounts = snap.accounts || [];
+    await refreshWindows();
+    const local = state.accounts.find(a => a.alias === newId || a.alias === label);
+    if (local?.uuid) {
+      await openNative(newId, local.uuid);
+      return;
+    }
+  } catch (e) {
+    // 快速路径失败时退回完整同步，保证一定能开出来
+  }
+  await syncAccounts(newId);
 }
 
 async function syncAccounts(openId = ""): Promise<void> {

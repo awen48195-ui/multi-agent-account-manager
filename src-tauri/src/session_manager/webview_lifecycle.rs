@@ -2728,6 +2728,7 @@ impl SessionManager {
     }
   }
 
+  #[cfg(desktop)]
   pub(super) async fn eval_paint_ready(webview: &tauri::Webview) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let tx_cell = Arc::new(std::sync::Mutex::new(Some(tx)));

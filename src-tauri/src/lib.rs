@@ -157,6 +157,7 @@ async fn qiang_fetch_bundle(state: State<'_, Arc<QiangSessionState>>) -> Result<
 }
 
 /// 只下载用户勾选的号：POST /api/muse/desktop-bundle.maam {ids}
+#[tauri::command]
 async fn qiang_fetch_bundle_selected(
   state: State<'_, Arc<QiangSessionState>>,
   ids: Vec<String>,
@@ -412,6 +413,26 @@ async fn qiang_import_bundle(
     .map_err(|e| format!("读取号包失败：{e}"))?;
   let res = mgr
     .import_sync_bundle(&app, text, passphrase, true, false)
+    .await
+    .map_err(|e| format!("导入号包失败：{e}"))?;
+  let imported = res.summary.added_accounts
+    + res.summary.updated_accounts
+    + res.summary.imported_cookie_accounts;
+  Ok(serde_json::json!({ "imported": imported }))
+}
+
+/// 直接导入服务端下发的号包文本（不弹文件框）：新建号后只导入这一个新号，
+/// 避免整包重导把所有号都排队预热一遍，点击后立刻能看到原生登录页。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_import_bundle_text(
+  app: tauri::AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  bundle_text: String,
+  passphrase: String,
+) -> Result<serde_json::Value, String> {
+  let res = mgr
+    .import_sync_bundle(&app, bundle_text, passphrase, true, false)
     .await
     .map_err(|e| format!("导入号包失败：{e}"))?;
   let imported = res.summary.added_accounts
@@ -4420,6 +4441,10 @@ pub fn run() {
       qiang_save_bundle,
       #[cfg(desktop)]
       qiang_import_bundle,
+      #[cfg(desktop)]
+      qiang_import_bundle_text,
+      #[cfg(desktop)]
+      qiang_fetch_bundle_selected,
       #[cfg(desktop)]
       qiang_tile,
       #[cfg(desktop)]
