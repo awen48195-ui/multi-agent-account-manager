@@ -322,7 +322,7 @@ function sideListHtml(): string {
       <div class="acct-main">
         <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.email || w.alias || w.label || w.name || "无邮箱")}</div>
         ${quotaBarsHtml(w.quota)}
-        <div class="acct-meta">${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</div>
+        <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button></div>
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
       </div>
     </div>`).join("");
@@ -412,8 +412,8 @@ function renderOverview(wins: Win[]): string {
           return `<div class="tile-label ${state.focusId === w.id ? "focused" : ""}" style="left:${rect.x}px;top:${rect.labelTop}px;width:${rect.w}px">
             <b data-focus-tile="${esc(w.id)}" title="聚焦此号">号${no}</b>
             <span class="tile-mail">${esc(mail || title)}</span>
-            <span class="tile-ip">${esc(ip)}</span>
-            <button type="button" data-reload-tile="${esc(uuid)}" title="重载此格">⟳</button>
+            <span class="tile-ip">${esc(ip || "本地出口")}</span>
+            <button type="button" data-reload-tile="${esc(uuid)}" title="重载此格">⟳ 刷新</button>
             ${maxBtn}
           </div>`;
         }).join("");
@@ -536,7 +536,7 @@ async function bindWorkbench(): Promise<void> {
     else if (ev.key === "ArrowLeft") void cycleTile(-1);
   };
   window.addEventListener("keydown", workbenchKeydownHandler);
-  document.querySelector("#refresh-btn")?.addEventListener("click", () => void refreshWindows());
+  document.querySelector("#refresh-btn")?.addEventListener("click", () => void syncAccounts());
   document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
   document.querySelector("#dl-dir-btn")?.addEventListener("click", () => void chooseDownloadDir());
   document.querySelector("#open-dir-btn")?.addEventListener("click", () => void openDownloadDir());
