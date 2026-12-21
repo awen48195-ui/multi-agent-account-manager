@@ -121,7 +121,12 @@ impl SessionManager {
         };
         for label in still_stale {
           if let Some(wv) = app_bg.get_webview(&label) {
-            let _ = wv.eval("window.location.reload();");
+            // 不打断用户输入：页面已有可见文本或输入框（登录页/已加载页）就不重载。
+            // 只有真正空白/卡在 about:blank 的窗口才 reload，避免"账号输一半被刷掉"。
+            let has_visible = Self::eval_has_visible_content(&wv).await;
+            if !has_visible {
+              let _ = wv.eval("window.location.reload();");
+            }
           }
         }
       });
@@ -2624,6 +2629,38 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
+  /// 判断页面是否已有可见内容（文本或输入框）。用于自动重载前保护用户输入。
+  pub(super) async fn eval_has_visible_content(webview: &tauri::Webview) -> bool {
+    const JS: &str = r#"(() => {
+      try {
+        if (location.href === 'about:blank') return false;
+        const b = document.body;
+        if (!b) return false;
+        if ((b.innerText || b.textContent || '').trim().length > 8) return true;
+        if (document.querySelector('input,textarea,[contenteditable=true]')) return true;
+        if (document.querySelector('canvas,video,img')) return true;
+        return false;
+      } catch (e) { return false; }
+    })()"#;
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let tx_cell = Arc::new(std::sync::Mutex::new(Some(tx)));
+    let tx_inner = Arc::clone(&tx_cell);
+    if webview
+      .eval_with_callback(JS, move |raw| {
+        if let Some(sender) = tx_inner.lock().unwrap().take() {
+          let _ = sender.send(raw);
+        }
+      })
+      .is_err()
+    {
+      return false;
+    }
+    match tokio::time::timeout(std::time::Duration::from_millis(600), rx).await {
+      Ok(Ok(raw)) => raw.trim() == "true",
+      _ => false,
+    }
+  }
+
   pub(super) async fn eval_paint_ready(webview: &tauri::Webview) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let tx_cell = Arc::new(std::sync::Mutex::new(Some(tx)));
