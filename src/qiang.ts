@@ -41,7 +41,12 @@ const state = {
   server: localStorage.getItem("qiang_server") || "https://awenai.cc",
   username: localStorage.getItem("qiang_username") || "",
   passphrase: localStorage.getItem("qiang_passphrase") || "Muse@2026Share",
+  rememberPass: localStorage.getItem("qiang_remember_pass") !== "0",
 };
+
+let workbenchKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+let nativeOpenSeq = 0;
+let tileApplySeq = 0;
 
 function esc(value: unknown): string {
   return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;")
@@ -91,6 +96,8 @@ function topControls(): string {
     <div class="tool-right">
       ${pager}
       ${seg}
+      <button class="btn ghost" id="dl-dir-btn" title="设置视频/图片保存位置">保存位置</button>
+      <button class="btn ghost" id="open-dir-btn" title="打开视频/图片保存目录">打开目录</button>
       <button class="btn purple" id="smart-btn">⚡ 智能切号（额度最高）</button>
     </div>`;
 }
@@ -134,7 +141,8 @@ function renderLogin(): void {
           <div class="field"><label for="username">账号</label>
             <input id="username" name="username" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="${esc(state.username)}" required /></div>
           <div class="field"><label for="password">密码</label>
-            <input id="password" name="password" type="password" autocomplete="off" data-lpignore="true" data-1p-ignore="true" required /></div>
+            <input id="password" name="password" type="password" autocomplete="off" data-lpignore="true" data-1p-ignore="true" value="${state.rememberPass ? esc(localStorage.getItem("qiang_password") || "") : ""}" required /></div>
+          <label class="remember"><input id="remember-pass" type="checkbox" ${state.rememberPass ? "checked" : ""} /> 记住密码（下次直接点「连接并同步」）</label>
           <div class="field"><label for="passphrase">原生包口令</label>
             <input id="passphrase" name="passphrase" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="${esc(state.passphrase)}" required /></div>
           <button id="login-submit" class="btn" style="width:100%" type="submit" ${state.busy ? "disabled" : ""}>${state.busy ? "同步中…" : "连接并同步"}</button>
@@ -162,9 +170,13 @@ function renderLogin(): void {
       showLoginError("请输入 QiangAI 密码");
       return;
     }
+    state.rememberPass = Boolean((document.querySelector<HTMLInputElement>("#remember-pass") || {}).checked);
     localStorage.setItem("qiang_server", state.server);
     localStorage.setItem("qiang_username", state.username);
     localStorage.setItem("qiang_passphrase", state.passphrase);
+    localStorage.setItem("qiang_remember_pass", state.rememberPass ? "1" : "0");
+    if (state.rememberPass) localStorage.setItem("qiang_password", password);
+    else localStorage.removeItem("qiang_password");
     state.error = "";
     showLoginError("");
     setLoginBusy(true, "同步中…");
@@ -315,7 +327,7 @@ function renderWorkbench(): void {
     ${topbar(topActions(), topControls())}
     <div class="body ${showSidebar ? "" : "no-sidebar"}">
       ${showSidebar ? sidebarHtml() : ""}
-      <div class="main">
+      <div class="main ${state.tab === "overview" && state.tiled ? "tiled" : ""}">
         ${state.tab === "overview" ? renderOverview(wins) : ""}
         ${state.tab === "pool" ? renderPool() : ""}
         ${state.tab === "add" ? renderAdd() : ""}
@@ -326,6 +338,27 @@ function renderWorkbench(): void {
   bindWorkbench();
 }
 
+/* 平铺坐标必须与 Rust qiang_tile 完全一致，否则标签会压到原生窗口上 */
+function tileRects(count: number): Array<{ x: number; y: number; w: number; h: number; labelTop: number }> {
+  const ox = 0, oy = 104, gap = 10, labelH = 30;
+  const aw = Math.max(320, window.innerWidth - ox - 24);
+  const ah = Math.max(240, window.innerHeight - oy - 24);
+  const cols = state.cols === 1 ? 1 : 2;
+  const rows = Math.max(1, Math.ceil(count / cols));
+  const cw = aw / cols, ch = ah / rows;
+  return Array.from({ length: count }, (_, i) => {
+    const x = ox + (i % cols) * cw + gap / 2;
+    const labelTop = oy + Math.floor(i / cols) * ch + 2;
+    return {
+      x,
+      y: labelTop + labelH,
+      w: cw - gap,
+      h: ch - labelH - gap,
+      labelTop,
+    };
+  });
+}
+
 function renderOverview(wins: Win[]): string {
   const pageInfo = wins.length > state.cols
     ? ` · 第 ${state.tilePage + 1}/${tilePageCount()} 组（点顶部「下一组」或滚轮切换，可操作全部 ${wins.length} 个号）`
@@ -334,9 +367,23 @@ function renderOverview(wins: Win[]): string {
   if (!wins.length) {
     return `<div class="empty">当前没有分配给你的 Muse 号。让管理员在「分配原生号」里分配，或点「刷新」。</div>`;
   }
-  // 原生 WebView 直接铺在顶栏下方，HTML 这里只留一条状态提示，不再画占位格子
-  // （占位格子会被原生窗口盖住，且用户要的是"进入即原生"）
-  return `<div class="toolbar">${exit}</div>`;
+  const labels = state.tiled
+    ? (() => {
+        const start = state.tilePage * state.cols;
+        const visible = wins.slice(start, start + state.cols);
+        return tileRects(visible.length).map((rect, i) => {
+          const w = visible[i];
+          const uuid = localUuidFor(w.id);
+          return `<div class="tile-label" style="left:${rect.x}px;top:${rect.labelTop}px;width:${rect.w}px">
+            <b>${esc(w.alias || w.label || w.name)}</b>
+            <span>${esc(w.exitIp || w.ip || "原生窗口")}</span>
+            <button type="button" data-reload-tile="${esc(uuid)}" title="该号卡住时点这里重载">⟳ 重载</button>
+          </div>`;
+        }).join("");
+      })()
+    : "";
+  // 原生 WebView 直接铺在顶栏下方；标签只放在原生窗口上方的空隙里，不会被盖住。
+  return `<div class="toolbar">${exit}</div>${labels}`;
 }
 
 /* 账号池在左侧常驻；右侧不再重复渲染账号列表（用户要求只保留左侧板块）。 */
@@ -383,11 +430,12 @@ async function bindWorkbench(): Promise<void> {
       if (next === state.tab) return;
       state.switching = true;
       try {
-        // 先收起原生窗口再切 tab，避免原生窗口残留造成卡顿/遮挡
-        if (state.tiled || state.activeId) await hideNativeViews();
+        // 先渲染新板块，再后台收起原生窗口：避免等 WebView 关闭造成切板块卡顿
         state.tab = next;
+        state.activeId = ""; state.tiled = false;
         if (next === "overview") clampTilePage();
         renderWorkbench();
+        if (next !== "overview") void invoke("qiang_back").catch(() => undefined);
         if (next === "assign") void loadAssign();
         if (next === "overview") void ensureAutoTile();
       } finally {
@@ -409,13 +457,24 @@ async function bindWorkbench(): Promise<void> {
     wheelLock = now;
     void cycleTile(ev.deltaY > 0 ? 1 : -1);
   }, { passive: false });
-  window.addEventListener("keydown", (ev) => {
+  // 每次 render 都会调用 bindWorkbench，窗口级监听必须去重，否则越切越卡
+  if (workbenchKeydownHandler) window.removeEventListener("keydown", workbenchKeydownHandler);
+  workbenchKeydownHandler = (ev: KeyboardEvent) => {
     if (state.tab !== "overview" || tilePageCount() <= 1) return;
     if (ev.key === "ArrowRight") void cycleTile(1);
     else if (ev.key === "ArrowLeft") void cycleTile(-1);
-  });
+  };
+  window.addEventListener("keydown", workbenchKeydownHandler);
   document.querySelector("#refresh-btn")?.addEventListener("click", () => void refreshWindows());
   document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
+  document.querySelector("#dl-dir-btn")?.addEventListener("click", () => void chooseDownloadDir());
+  document.querySelector("#open-dir-btn")?.addEventListener("click", () => void openDownloadDir());
+  document.querySelectorAll<HTMLElement>("[data-reload-tile]").forEach(el => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      void reloadTile(el.dataset.reloadTile || "");
+    });
+  });
   document.querySelector("#help-btn")?.addEventListener("click", () => toast("上号/分配在 QiangAI 网页端「叠号」里操作，点「上号管理 → 原生池」唤起本客户端；多屏工作室点画面切号，Ctrl+Shift+Q 返回"));
   document.querySelector("#logout-btn")?.addEventListener("click", () => {
     // 先同步清掉内存会话，避免异步 backToWorkbench 结束后又把工作台渲染回来。
@@ -508,6 +567,32 @@ async function downloadBundle(): Promise<void> {
   }
 }
 
+/* 视频/图片保存位置：用户自选目录，之后生成的媒体都存这里 */
+async function chooseDownloadDir(): Promise<void> {
+  try {
+    const current = localStorage.getItem("qiang_download_dir") || null;
+    const picked = await invoke<string | null>("pick_download_directory", { currentDirectory: current });
+    if (!picked) return;
+    await invoke("qiang_set_download_dir", { directory: picked });
+    localStorage.setItem("qiang_download_dir", picked);
+    toast(`保存位置：${picked}`);
+  } catch (e) { toast(`选择保存位置失败：${String(e)}`); }
+}
+
+async function openDownloadDir(): Promise<void> {
+  try {
+    await invoke("qiang_open_download_dir", { directory: localStorage.getItem("qiang_download_dir") || null });
+  } catch (e) { toast(String(e)); }
+}
+
+async function reloadTile(uuid: string): Promise<void> {
+  if (!uuid) return toast("该号尚未同步到本地");
+  try {
+    await invoke("qiang_reload_tile", { providerId: "muse", uuid });
+    toast("已重新加载该号原生画面");
+  } catch (e) { toast(`重载失败：${String(e)}`); }
+}
+
 /* 进入总览时自动平铺：首次进入或刷新后，若尚未平铺则平铺原生画面 */
 async function ensureAutoTile(): Promise<void> {
   if (state.tab !== "overview") return;
@@ -519,32 +604,36 @@ async function ensureAutoTile(): Promise<void> {
   await applyTile();
 }
 
-/* 打开某号的原生窗口：清掉旧的平铺/前台状态，再把该号切到前台 */
+/* 打开某号的原生窗口：先立刻刷新界面，再在后台收起旧窗口/切号，避免等待 WebView 造成卡顿 */
 async function openNative(id: string): Promise<void> {
   const uuid = localUuidFor(id);
   if (!uuid) return toast("该号还未同步到本地，请先点左侧「刷新」");
-  try {
-    await invoke("qiang_back");
-    await invoke("switch_account", { providerId: "muse", uuid });
-    state.activeId = id;
-    state.tiled = false;
-    renderWorkbench();
-    toast("右侧已切到该号原生窗口；点左侧其他号可随时切换");
-  } catch (e) { toast(`打开失败：${String(e)}`); }
+  const seq = ++nativeOpenSeq;
+  state.activeId = id;
+  state.tiled = false;
+  renderWorkbench();
+  toast("正在打开该号原生画面…");
+  void (async () => {
+    try {
+      await invoke("qiang_back");
+      if (seq !== nativeOpenSeq) return;
+      await invoke("switch_account", { providerId: "muse", uuid });
+      if (seq !== nativeOpenSeq) return;
+      toast("已切到该号原生窗口；点左侧其他号可随时切换");
+    } catch (e) { if (seq === nativeOpenSeq) toast(`打开失败：${String(e)}`); }
+  })();
 }
 
-/* 只收起原生窗口，不渲染页面：切 tab 时先调用，避免残留遮挡/卡顿 */
-async function hideNativeViews(): Promise<void> {
-  try {
-    await invoke("qiang_back");
-    state.activeId = "";
-    state.tiled = false;
-  } catch (e) { toast(`收起原生窗口失败：${String(e)}`); }
+/* 只收起原生窗口，不渲染页面：状态立即清掉，后台执行收起，避免切 tab 卡顿 */
+function hideNativeViews(): void {
+  state.activeId = "";
+  state.tiled = false;
+  void invoke("qiang_back").catch(() => undefined);
 }
 
 /* 返回账号池（工作台）：明确回到账号池 tab，而不是停在添加/分配页 */
 async function backToPool(): Promise<void> {
-  await hideNativeViews();
+  hideNativeViews();
   state.tab = "pool";
   state.tilePage = 0;
   renderWorkbench();
@@ -572,16 +661,23 @@ async function applyTile(): Promise<void> {
   const uuids = wins.map(w => localUuidFor(w.id)).filter(Boolean);
   if (!uuids.length) return toast("没有可平铺的号");
   const cols = state.cols === 1 ? 1 : 2;
-  try {
-    await invoke("qiang_back");
-    // 多屏工作室（总览）隐藏了左侧账号池，从 x=0 铺满整屏
-    const offsetX = state.tab === "overview" ? 0 : 356;
-    const n = await invoke<number>("qiang_tile", { uuids, cols, offsetX });
-    state.tiled = true;
-    state.activeId = "";
-    toast(`已平铺 ${n} 个原生窗口（第 ${state.tilePage + 1}/${tilePageCount()} 组）`);
-    renderWorkbench();
-  } catch (e) { toast(`平铺失败：${String(e)}`); }
+  const seq = ++tileApplySeq;
+  // 先立即渲染标签/状态，再后台铺原生窗口：翻页和切分屏不再等待 WebView
+  state.tiled = true;
+  state.activeId = "";
+  renderWorkbench();
+  toast("正在铺开原生画面…");
+  void (async () => {
+    try {
+      await invoke("qiang_back");
+      if (seq !== tileApplySeq) return;
+      // 多屏工作室（总览）隐藏了左侧账号池，从 x=0 铺满整屏
+      const offsetX = state.tab === "overview" ? 0 : 356;
+      const n = await invoke<number>("qiang_tile", { uuids, cols, offsetX });
+      if (seq !== tileApplySeq) return;
+      toast(`已平铺 ${n} 个原生窗口（第 ${state.tilePage + 1}/${tilePageCount()} 组）`);
+    } catch (e) { if (seq === tileApplySeq) toast(`平铺失败：${String(e)}`); }
+  })();
 }
 
 async function loadAssign(): Promise<void> {
@@ -709,7 +805,7 @@ async function syncAccounts(): Promise<void> {
     // 登录完成后默认进入账号池，并清掉任何残留原生窗口
     state.tab = "pool";
     state.tilePage = 0;
-    await hideNativeViews();
+    hideNativeViews();
     await refreshWindows();
     toast(`已同步 ${state.assigned.length} 个分配号`);
   } catch (e) {
