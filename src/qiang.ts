@@ -46,6 +46,8 @@ const state = {
   search: "",
   addOpen: false,
   addBusy: false,
+  bundleOpen: false,
+  bundleSelected: {} as Record<string, boolean>,
   maximizedId: "",
   focusId: "",
 };
@@ -357,6 +359,31 @@ function sidebarHtml(): string {
   </aside>`;
 }
 
+/* 下载原生号包前先选号：明确列出要导出哪些号，避免「不知道下了哪些」 */
+function bundlePickerHtml(): string {
+  const wins = sortByAccountNo(state.windows);
+  const selected = wins.filter(w => state.bundleSelected[w.id] !== false).length;
+  const rows = wins.map(w => `<label class="bundle-row">
+    <input type="checkbox" class="bundle-pick" value="${esc(w.id)}" ${state.bundleSelected[w.id] !== false ? "checked" : ""} />
+    <b>${esc(w.alias || w.label || w.name)}</b>
+    <span>${esc(w.email || "无邮箱")}</span>
+    <em>${esc(w.exitIp || w.ip || "本地出口")}</em>
+  </label>`).join("");
+  return `<div class="modal-mask" id="bundle-mask">
+    <div class="modal-box">
+      <div class="modal-head"><b>选择要下载的原生号</b><button type="button" id="bundle-close">×</button></div>
+      <div class="hint">只下载勾选的号；号包内包含该号登录态、代理和指纹环境。</div>
+      <div class="bundle-tools">
+        <button type="button" class="btn ghost small" id="bundle-all">全选</button>
+        <button type="button" class="btn ghost small" id="bundle-none">清空</button>
+        <span class="muted">已选 ${selected}/${wins.length}</span>
+      </div>
+      <div class="bundle-list">${rows || `<div class="hint">没有可下载的号</div>`}</div>
+      <div class="bundle-foot"><button type="button" class="btn" id="bundle-download" ${selected ? "" : "disabled"}>下载所选 ${selected} 个号</button></div>
+    </div>
+  </div>`;
+}
+
 function renderWorkbench(): void {
   clampTilePage();
   const wins = sortByAccountNo(state.windows);
@@ -378,6 +405,7 @@ function renderWorkbench(): void {
         ${renderAdd()}
       </div>
     </div>` : ""}
+    ${state.bundleOpen ? bundlePickerHtml() : ""}
   </div>`;
   bindWorkbench();
 }
@@ -545,7 +573,37 @@ async function bindWorkbench(): Promise<void> {
   };
   window.addEventListener("keydown", workbenchKeydownHandler);
   document.querySelector("#refresh-btn")?.addEventListener("click", () => void syncAccounts());
-  document.querySelector("#dl-bundle")?.addEventListener("click", () => void downloadBundle());
+  document.querySelector("#dl-bundle")?.addEventListener("click", () => {
+    if (!state.windows.length) return toast("没有可下载的号");
+    state.bundleSelected = Object.fromEntries(sortByAccountNo(state.windows).map(w => [w.id, true]));
+    state.bundleOpen = true;
+    renderWorkbench();
+  });
+  document.querySelector("#bundle-close")?.addEventListener("click", () => { state.bundleOpen = false; renderWorkbench(); });
+  document.querySelector("#bundle-mask")?.addEventListener("click", (ev) => {
+    if ((ev.target as HTMLElement | null)?.id === "bundle-mask") { state.bundleOpen = false; renderWorkbench(); }
+  });
+  document.querySelector("#bundle-all")?.addEventListener("click", () => {
+    sortByAccountNo(state.windows).forEach(w => { state.bundleSelected[w.id] = true; });
+    renderWorkbench();
+  });
+  document.querySelector("#bundle-none")?.addEventListener("click", () => {
+    sortByAccountNo(state.windows).forEach(w => { state.bundleSelected[w.id] = false; });
+    renderWorkbench();
+  });
+  document.querySelectorAll<HTMLInputElement>(".bundle-pick").forEach(el => {
+    el.addEventListener("change", () => {
+      state.bundleSelected[el.value] = el.checked;
+      renderWorkbench();
+    });
+  });
+  document.querySelector("#bundle-download")?.addEventListener("click", () => {
+    const ids = sortByAccountNo(state.windows).filter(w => state.bundleSelected[w.id] !== false).map(w => w.id);
+    if (!ids.length) return toast("请至少选择一个号");
+    state.bundleOpen = false;
+    renderWorkbench();
+    void downloadBundle(ids);
+  });
   document.querySelector("#dl-dir-btn")?.addEventListener("click", () => void chooseDownloadDir());
   document.querySelector("#open-dir-btn")?.addEventListener("click", () => void openDownloadDir());
   document.querySelectorAll<HTMLElement>("[data-reload-tile]").forEach(el => {
@@ -702,10 +760,10 @@ async function refreshWindows(): Promise<void> {
   } catch (e) { toast(`刷新失败：${String(e)}`); }
 }
 
-async function downloadBundle(): Promise<void> {
+async function downloadBundle(ids: string[]): Promise<void> {
   try {
-    const saved = await invoke<boolean>("qiang_save_bundle");
-    if (saved) toast("原生号包已保存");
+    const saved = await invoke<boolean>("qiang_save_bundle", { ids });
+    if (saved) toast(`已保存 ${ids.length} 个号的原生号包`);
   } catch (e) {
     toast(`下载失败：${String(e)}`);
   }
