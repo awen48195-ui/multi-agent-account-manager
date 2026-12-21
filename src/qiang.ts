@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 
 type QiangUser = { name: string; username: string; role: string };
 type QiangLoginResult = { user: QiangUser };
-type AssignedAccount = { id: string; name: string; email: string; label: string };
+type AssignedAccount = { id: string; name: string; email: string; label: string; uuid?: string };
 type AssignedResult = { accounts: AssignedAccount[] };
 type LocalAccount = {
   providerId: string; uuid: string; alias: string; proxyUrl: string | null; authState: string;
@@ -213,6 +213,11 @@ function renderLogin(): void {
 function localUuidFor(winId: string): string {
   const meta = state.assigned.find((a) => a.id === winId);
   if (meta) {
+    // 服务端返回了确定性 UUID 时精确匹配，避免同名号（重名/旧残留）映射到错的本地 profile。
+    if (meta.uuid) {
+      const exact = state.accounts.find((a) => a.providerId === "muse" && a.uuid === meta.uuid);
+      if (exact) return exact.uuid;
+    }
     const acc = state.accounts.find((a) => a.providerId === "muse" && a.alias === meta.name);
     if (acc) return acc.uuid;
   }
@@ -404,7 +409,7 @@ function renderWorkbench(): void {
       ${showSidebar ? sidebarHtml() : ""}
       <div class="main ${state.tab === "overview" && state.tiled ? "tiled" : ""}">
         ${state.tab === "overview" ? renderOverview(wins) : ""}
-        ${state.tab === "pool" ? renderPool() : ""}
+        ${state.tab === "pool" ? renderPool(wins) : ""}
         ${state.tab === "assign" ? renderAssign() : ""}
       </div>
     </div>
@@ -451,6 +456,24 @@ function tileRects(count: number, colsOverride?: number): Array<{ x: number; y: 
   });
 }
 
+/* 统一信息栏（仿叠号器每格顶栏）：状态点 + 号名 + 邮箱 + 出口IP + 渠道 + 刷新/最大化。
+   渲染在管理器页面里，位于原生窗口正上方预留的 36px 区域，不压画面、不会被 OS WebView 盖住。 */
+function tileHeaderHtml(w: Win, opts: { single?: boolean; style?: string; maxBtn?: string } = {}): string {
+  const label = accountName(w) || "号";
+  const email = w.email || "";
+  const ip = w.ip || w.exitIp || "";
+  const uuid = localUuidFor(w.id);
+  return `<div class="tile-label ${opts.single ? "single-label" : ""} ${state.focusId === w.id ? "focused" : ""}" style="${opts.style || ""}">
+    <span class="tile-dot ${w.running ? "" : "idle"}" title="${w.running ? "窗口在线" : "窗口未运行"}"></span>
+    <b class="tile-no" title="${esc(label)}">${esc(label)}</b>
+    <span class="tile-mail" title="${esc(email || "未绑定邮箱")}">${esc(email || (opts.single ? "未登录 · 在下方原生画面登录" : "未绑定邮箱"))}</span>
+    <span class="tile-ip" title="出口 IP">${esc(ip || "本地出口")}</span>
+    <span class="tile-tag">Muse</span>
+    <button type="button" data-reload-tile="${esc(uuid)}" title="重载此号原生画面">⟳ 刷新</button>
+    ${opts.maxBtn || ""}
+  </div>`;
+}
+
 function renderOverview(wins: Win[]): string {
   const pageInfo = wins.length > state.cols
     ? ` · 第 ${state.tilePage + 1}/${tilePageCount()} 组（点顶部「下一组」或滚轮切换，可操作全部 ${wins.length} 个号）`
@@ -467,30 +490,25 @@ function renderOverview(wins: Win[]): string {
           : wins.slice(start, start + state.cols);
         return tileRects(visible.length, state.maximizedId ? 1 : undefined).map((rect, i) => {
           const w = visible[i];
-          const uuid = localUuidFor(w.id);
-          const title = w.alias || w.label || w.name || `号${i + 1}`;
-          const mail = w.email || "";
-          const ip = w.exitIp || w.ip || "";
           const maxBtn = state.maximizedId
             ? `<button type="button" data-restore-tile title="还原多屏">⤡ 还原</button>`
-            : `<button type="button" data-maximize-tile="${esc(uuid)}" title="最大化此格">⛶ 最大化</button>`;
-          return `<div class="tile-label ${state.focusId === w.id ? "focused" : ""}" style="left:${rect.x}px;top:${rect.labelTop}px;width:${rect.w}px">
-            <b data-focus-tile="${esc(w.id)}" title="聚焦此号">${esc(title)}</b>
-            <span class="tile-mail">${esc(mail || title)}</span>
-            <span class="tile-ip">${esc(ip || "本地出口")}</span>
-            <button type="button" data-reload-tile="${esc(uuid)}" title="重载此格">⟳ 刷新</button>
-            ${maxBtn}
-          </div>`;
+            : `<button type="button" data-maximize-tile="${esc(localUuidFor(w.id))}" title="最大化此格">⛶ 最大化</button>`;
+          return tileHeaderHtml(w, {
+            style: `left:${rect.x}px;top:${rect.labelTop}px;width:${rect.w}px`,
+            maxBtn,
+          });
         }).join("");
       })()
     : "";
-  // 原生 WebView 直接铺在顶栏下方；标签只放在原生窗口上方的空隙里，不会被盖住。
+  // 原生 WebView 直接铺在顶栏下方；每个窗口上方保留 36px 给信息栏，不会被盖住。
   return `<div class="toolbar">${exit}</div>${labels}`;
 }
 
-/* 账号池在左侧常驻；右侧不再重复渲染账号列表（用户要求只保留左侧板块）。 */
-function renderPool(): string {
-  return "";
+/* 账号池：右侧单号原生窗口上方也显示同款信息栏（左右栏、原生窗口位置与 Rust 布局一致）。 */
+function renderPool(wins: Win[]): string {
+  if (!state.activeId) return "";
+  const w = wins.find(x => x.id === state.activeId);
+  return w ? tileHeaderHtml(w, { single: true }) : "";
 }
 
 /* 出口线路 key 与生产 /api/muse/egress、/api/muse/hub-create 一致 */
@@ -891,7 +909,6 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
   const uuid = directUuid || localUuidFor(id);
   if (!uuid) return toast("该号还未同步到本地，请先点左侧「刷新」");
   const seq = ++nativeOpenSeq;
-  const needClearTiles = state.tiled;
   state.activeId = id;
   state.focusId = id;
   state.tiled = false;
@@ -901,7 +918,8 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
   else toast("正在打开该号原生画面…");
   void (async () => {
     try {
-      if (needClearTiles) await invoke("qiang_back").catch(() => undefined);
+      // 始终先收起旧的原生窗口（单号/平铺）再切目标号，避免上一个号的画面残留在账号池/多屏后面。
+      await invoke("qiang_back").catch(() => undefined);
       if (seq !== nativeOpenSeq) return;
       await invoke("switch_account", { providerId: "muse", uuid });
       if (seq !== nativeOpenSeq) return;
@@ -1126,6 +1144,24 @@ async function syncAccounts(openId = ""): Promise<void> {
     const assigned = await invoke<AssignedResult>("qiang_fetch_accounts");
     state.assigned = assigned.accounts || [];
     await importLocalAccountBundle();
+    // 只清掉服务端已不存在的本地旧号（例如重名残留的旧"号11"），
+    // 否则同名账号会映射到旧 profile，打不开或登录状态错乱。
+    const validUuids = new Set(state.assigned.map(a => a.uuid).filter(Boolean) as string[]);
+    if (validUuids.size) {
+      let removed = 0;
+      for (const acc of [...state.accounts]) {
+        if (acc.providerId === "muse" && acc.uuid && !validUuids.has(acc.uuid)) {
+          try {
+            await invoke("remove_account", { providerId: "muse", uuid: acc.uuid });
+            removed += 1;
+          } catch { /* 清理失败不阻塞同步 */ }
+        }
+      }
+      if (removed) {
+        const snap = await invoke<ManagerState>("get_manager_state");
+        state.accounts = snap.accounts || [];
+      }
+    }
     state.busy = false;
     setLoginBusy(false);
     state.tab = "pool";

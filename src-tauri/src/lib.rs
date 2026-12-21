@@ -345,6 +345,8 @@ async fn qiang_tile(
       zoom_percent: None,
     }).collect();
   let n = specs.len();
+  // 先收起之前单号视图，否则上次点击的号原生画面会残留在平铺格子后面。
+  mgr.clear_active_slot_for_tile(&app).await;
   mgr.set_extra_desktop_webviews(&app, specs, false).await?;
   Ok(n)
 }

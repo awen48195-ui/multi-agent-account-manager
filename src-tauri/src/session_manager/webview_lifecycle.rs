@@ -1579,6 +1579,7 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
+  #[allow(dead_code)]
   fn build_tile_badge_js(badge_info: &str) -> String {
     // badge_info 是 JSON：{"n":"号N","ip":"x.x.x.x"}
     // 注入到原生 WebView 内部顶部：这是页面自己的 DOM，绝不会被本窗口盖住。
@@ -1651,7 +1652,7 @@ impl SessionManager {
     alive_flag: Arc<AtomicBool>,
     load_gen: Arc<AtomicU64>,
     desktop_bridge_js: &str,
-    badge_info: &str,
+    _badge_info: &str,
   ) -> tauri::webview::WebviewBuilder<tauri::Wry> {
     let alive_nav = Arc::clone(&alive_flag);
     let mgr_for_nav = Arc::clone(self);
@@ -1753,8 +1754,9 @@ impl SessionManager {
     .initialization_script(crate::site_adapters::NET_HOOK_INIT_JS)
     .initialization_script(PROTOCOL_CAPTURE_INIT_JS)
     .initialization_script(desktop_bridge_js.to_string())
-    .initialization_script(external_links_script)
-    .initialization_script(Self::build_tile_badge_js(badge_info));
+    .initialization_script(external_links_script);
+    // 不再向页面内注入顶部信息条：多屏/单号的信息栏统一由 QiangAI 页面在原生窗口上方渲染（与叠号器一致），
+    // 避免 HTML 标签栏 + 页内注入条两份重复重叠。
 
     if key_for_load.provider_id.is_hark() {
       builder = builder

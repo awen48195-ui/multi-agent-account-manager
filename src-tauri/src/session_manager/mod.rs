@@ -3549,6 +3549,15 @@ impl SessionManager {
     }
   }
 
+  /// 进入多屏平铺前清掉之前单号视图（active_slot）：否则上次点击的号会留在平铺网格后面，
+  /// 从格缝/边缘透出来，看起来像"上一个页面残留"。
+  #[cfg(desktop)]
+  pub async fn clear_active_slot_for_tile(self: &Arc<Self>, app: &AppHandle) {
+    let next_seq = self.current_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut locked = self.inner.lock().await;
+    self.hide_foreground_slot(app, next_seq, &mut locked).await;
+  }
+
   /// 收起所有原生 Muse 窗口（前台号 + 平铺号），回到 QiangAI 工作台。
   /// 供「返回工作台」按钮与 Ctrl+Shift+Q 脱困快捷键调用。
   #[cfg(desktop)]
@@ -3725,8 +3734,10 @@ impl SessionManager {
       .config()
       .identifier
       .eq_ignore_ascii_case("com.qiangai.nativepool");
+    // QiangAI 原生号池：单号原生窗口顶部多留 36px 给页面自己的信息栏（号名/邮箱/出口/刷新），
+    // 与多屏每格标题栏一致，不再把信息条压进页面内容里。
     let (left_pane_w, top_offset_w) = if is_qiang_native_pool {
-      (356.0 * zoom_x, 104.0 * zoom_y)
+      (340.0 * zoom_x + 16.0 * zoom_x, 140.0 * zoom_y)
     } else {
       (
         (locked.desktop_left_pane_width * zoom_x).clamp(0.0, (win_w - 240.0).max(0.0)),
@@ -3840,9 +3851,15 @@ impl SessionManager {
     }
 
     let auto_approve = locked.store.settings.auto_approve;
+    // Windows 上未提交 / 首次加载的账号窗口也必须立刻显示在右侧（否则新号登录页会长时间白屏，
+    // 用户以为"上号器打不开"）。macOS 已有 stage_loading_behind 逻辑。
+    let show_loading_active_win = cfg!(windows)
+      && active_committed_label.is_none()
+      && active_loading_label.is_some();
     for entry in locked.warm_pool.values() {
       let keep_visible = Some(&entry.webview_label) == active_committed_label.as_ref()
         || (stage_loading_behind && Some(&entry.webview_label) == active_loading_label.as_ref())
+        || (show_loading_active_win && Some(&entry.webview_label) == active_loading_label.as_ref())
         || extra_rects.contains_key(&entry.account_key);
       let keep_group_behind =
         group_work_behind && locked.in_flight_group_members.contains_key(&entry.account_key);
@@ -3967,6 +3984,30 @@ impl SessionManager {
                 platform::raise_desktop_webview_to_front(&mgr_wv);
               }
             }
+          }
+        }
+      }
+    }
+
+    // Windows：首次加载/未提交的前台号也立即铺到内容区，别让原生窗口一直藏着造成白屏。
+    #[cfg(windows)]
+    if active_committed_label.is_none() && extra_rects.is_empty() {
+      if let Some(loading_label) = active_loading_label.as_ref() {
+        if right_phys > 1 && wv_height_phys > 1 {
+          if let Some(loading_wv) = app.get_webview(loading_label) {
+            if let Some(entry) = locked.active_slot.as_ref().and_then(|s| locked.warm_pool.get(&s.account_key)) {
+              Self::resume_warm_entry_if_needed(app, entry, auto_approve);
+            }
+            let rect = (left_phys as i32, top_phys as i32, right_phys, wv_height_phys);
+            if locked.should_apply_webview_bounds(loading_label, rect) {
+              let _ = loading_wv.set_bounds(tauri::Rect {
+                position: tauri::PhysicalPosition::new(rect.0, rect.1).into(),
+                size: tauri::PhysicalSize::new(rect.2, rect.3).into(),
+              });
+            }
+            let _ = loading_wv.show();
+            platform::raise_desktop_webview_to_front(&loading_wv);
+            Self::set_right_webview_input_frozen(&loading_wv, false);
           }
         }
       }
