@@ -435,36 +435,18 @@ function renderWorkbench(): void {
   if (sideList) sideList.scrollTop = prevSideScroll;
 }
 
-/* 平铺坐标必须与 Rust qiang_tile 完全一致，否则标签会压到原生窗口上 */
-function tileRects(count: number, colsOverride?: number): Array<{ x: number; y: number; w: number; h: number; labelTop: number }> {
-  const ox = 0, oy = 104, gap = 10, labelH = 36;
-  const aw = Math.max(320, window.innerWidth - ox - 24);
-  const ah = Math.max(240, window.innerHeight - oy - 24);
-  const cols = colsOverride ?? (state.cols === 1 ? 1 : 2);
-  const rows = Math.max(1, Math.ceil(count / cols));
-  const cw = aw / cols, ch = ah / rows;
-  return Array.from({ length: count }, (_, i) => {
-    const x = ox + (i % cols) * cw + gap / 2;
-    const labelTop = oy + Math.floor(i / cols) * ch;
-    return {
-      x,
-      y: labelTop + labelH,
-      w: cw - gap,
-      h: ch - labelH - gap,
-      labelTop,
-    };
-  });
-}
+/* 信息栏网格与 Rust qiang_tile 的比例保持一致：左右各留 5/19px、顶栏下 104px、底部 24px，列宽按 1/2 列平分 */
 
 /* 统一信息栏（仿叠号器每格顶栏）：状态点 + 号名 + 邮箱 + 出口IP + 渠道 + 刷新/最大化。
-   渲染在管理器页面里，位于原生窗口正上方预留的 36px 区域，不压画面、不会被 OS WebView 盖住。 */
-function tileHeaderHtml(w: Win, opts: { single?: boolean; style?: string; maxBtn?: string } = {}): string {
+   多屏用 CSS Grid 覆盖层（.tile-labels）按与 Rust 完全一致的列/行比例摆放，
+   不依赖内联定位样式；单号视图用 .single-label 固定在右侧内容区上方 36px。 */
+function tileHeaderHtml(w: Win, opts: { single?: boolean; maxBtn?: string } = {}): string {
   const label = accountName(w) || "号";
   const email = w.email || "";
   const ip = w.ip || w.exitIp || "";
   const uuid = localUuidFor(w.id);
-  return `<div class="tile-label ${opts.single ? "single-label" : ""} ${state.focusId === w.id ? "focused" : ""}" style="${opts.style || ""}">
-    <span class="tile-dot ${w.running ? "" : "idle"}" title="${w.running ? "窗口在线" : "窗口未运行"}"></span>
+  return `<div class="tile-label ${opts.single ? "single-label" : ""} ${state.focusId === w.id ? "focused" : ""}">
+    <span class="tile-dot ${w.running ? "" : "idle"}"></span>
     <b class="tile-no" title="${esc(label)}">${esc(label)}</b>
     <span class="tile-mail" title="${esc(email || "未绑定邮箱")}">${esc(email || (opts.single ? "未登录 · 在下方原生画面登录" : "未绑定邮箱"))}</span>
     <span class="tile-ip" title="出口 IP">${esc(ip || "本地出口")}</span>
@@ -482,23 +464,20 @@ function renderOverview(wins: Win[]): string {
   if (!wins.length) {
     return `<div class="empty">当前没有分配给你的 Muse 号。让管理员在「分配原生号」里分配，或点「刷新」。</div>`;
   }
+  const gridCols = state.maximizedId ? 1 : (state.cols === 1 ? 1 : 2);
+  const visible = state.tiled
+    ? (state.maximizedId
+        ? wins.filter(w => localUuidFor(w.id) === state.maximizedId)
+        : wins.slice(state.tilePage * state.cols, state.tilePage * state.cols + state.cols))
+    : [];
+  const gridRows = Math.max(1, Math.ceil(visible.length / gridCols));
   const labels = state.tiled
-    ? (() => {
-        const start = state.tilePage * state.cols;
-        const visible = state.maximizedId
-          ? wins.filter(w => localUuidFor(w.id) === state.maximizedId)
-          : wins.slice(start, start + state.cols);
-        return tileRects(visible.length, state.maximizedId ? 1 : undefined).map((rect, i) => {
-          const w = visible[i];
-          const maxBtn = state.maximizedId
-            ? `<button type="button" data-restore-tile title="还原多屏">⤡ 还原</button>`
-            : `<button type="button" data-maximize-tile="${esc(localUuidFor(w.id))}" title="最大化此格">⛶ 最大化</button>`;
-          return tileHeaderHtml(w, {
-            style: `left:${rect.x}px;top:${rect.labelTop}px;width:${rect.w}px`,
-            maxBtn,
-          });
-        }).join("");
-      })()
+    ? `<div class="tile-labels cols-${gridCols} rows-${gridRows}">${visible.map(w => {
+        const maxBtn = state.maximizedId
+          ? `<button type="button" data-restore-tile title="还原多屏">⤡ 还原</button>`
+          : `<button type="button" data-maximize-tile="${esc(localUuidFor(w.id))}" title="最大化此格">⛶ 最大化</button>`;
+        return tileHeaderHtml(w, { maxBtn });
+      }).join("")}</div>`
     : "";
   // 原生 WebView 直接铺在顶栏下方；每个窗口上方保留 36px 给信息栏，不会被盖住。
   return `<div class="toolbar">${exit}</div>${labels}`;
