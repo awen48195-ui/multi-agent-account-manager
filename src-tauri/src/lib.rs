@@ -250,6 +250,8 @@ async fn qiang_tile(
   // 顶部留出系统标题栏 + 两行顶栏（96px）+ 余量，确保原生窗口盖不住 tab/分屏控件。
   let ox = offset_x.unwrap_or(356.0_f64);
   let oy = 104.0_f64;
+  let gap = 10.0_f64;
+  let label_h = 30.0_f64;
   let (aw, ah) = ((ww - ox - 24.0).max(320.0), (wh - oy - 24.0).max(240.0));
   let cols = cols.clamp(1, 2);
   let rows = ((uuids.len() + cols - 1) / cols).max(1);
@@ -257,9 +259,9 @@ async fn qiang_tile(
   let specs: Vec<session_manager::DesktopWebviewRectSpec> = uuids.into_iter().enumerate()
     .map(|(i, uuid)| session_manager::DesktopWebviewRectSpec {
       provider_id: "muse".to_string(), uuid,
-      x: ox + (i % cols) as f64 * cw,
-      y: oy + (i / cols) as f64 * ch,
-      width: cw - 6.0, height: ch - 6.0,
+      x: ox + (i % cols) as f64 * cw + gap / 2.0,
+      y: oy + (i / cols) as f64 * ch + label_h,
+      width: cw - gap, height: ch - label_h - gap,
       zoom_percent: None,
     }).collect();
   let n = specs.len();
@@ -286,6 +288,63 @@ async fn qiang_back(app: tauri::AppHandle) -> Result<(), String> {
     .ok_or_else(|| "号池未就绪".to_string())?;
   let mgr = (*mgr).clone();
   mgr.back_to_workbench(&app).await
+}
+
+/// 平铺窗口卡住时重载单个号的原生画面。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_reload_tile(
+  app: tauri::AppHandle,
+  provider_id: String,
+  uuid: String,
+) -> Result<(), String> {
+  let mgr = app.try_state::<Arc<SessionManager>>()
+    .ok_or_else(|| "号池未就绪".to_string())?;
+  let mgr = (*mgr).clone();
+  mgr.reload_desktop_webview(&app, &provider_id, &uuid).await
+}
+
+/// 设置视频/图片保存目录（只改目录，不影响其它设置）。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_set_download_dir(
+  mgr: State<'_, Arc<SessionManager>>,
+  directory: Option<String>,
+) -> Result<Option<String>, String> {
+  mgr.set_download_directory(directory).await
+}
+
+/// 打开用户选择的保存目录。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_open_download_dir(directory: Option<String>) -> Result<(), String> {
+  use std::path::PathBuf;
+  let path = directory
+    .map(PathBuf::from)
+    .filter(|path| path.is_absolute() && path.is_dir())
+    .ok_or_else(|| "请先点「保存位置」选择目录".to_string())?;
+  #[cfg(windows)]
+  {
+    std::process::Command::new("explorer")
+      .arg(&path)
+      .spawn()
+      .map_err(|e| format!("打开目录失败：{e}"))?;
+  }
+  #[cfg(target_os = "macos")]
+  {
+    std::process::Command::new("open")
+      .arg(&path)
+      .spawn()
+      .map_err(|e| format!("打开目录失败：{e}"))?;
+  }
+  #[cfg(not(any(windows, target_os = "macos")))]
+  {
+    std::process::Command::new("xdg-open")
+      .arg(&path)
+      .spawn()
+      .map_err(|e| format!("打开目录失败：{e}"))?;
+  }
+  Ok(())
 }
 
 /// 下载原生号包：弹出保存框并把加密包写到用户选的路径。
@@ -4310,6 +4369,12 @@ pub fn run() {
       qiang_untile,
       #[cfg(desktop)]
       qiang_back,
+      #[cfg(desktop)]
+      qiang_reload_tile,
+      #[cfg(desktop)]
+      qiang_set_download_dir,
+      #[cfg(desktop)]
+      qiang_open_download_dir,
       #[cfg(desktop)]
       qiang_open_admin,
       get_manager_state,
