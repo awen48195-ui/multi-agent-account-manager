@@ -45,6 +45,7 @@ const state = {
   notes: JSON.parse(localStorage.getItem("qiang_notes") || "{}") as Record<string, string>,
   search: "",
   addOpen: false,
+  maximizedId: "",
 };
 
 let workbenchKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
@@ -362,11 +363,11 @@ function renderWorkbench(): void {
 }
 
 /* 平铺坐标必须与 Rust qiang_tile 完全一致，否则标签会压到原生窗口上 */
-function tileRects(count: number): Array<{ x: number; y: number; w: number; h: number; labelTop: number }> {
-  const ox = 0, oy = 104, gap = 10, labelH = 30;
+function tileRects(count: number, colsOverride?: number): Array<{ x: number; y: number; w: number; h: number; labelTop: number }> {
+  const ox = 0, oy = 104, gap = 10, labelH = 36;
   const aw = Math.max(320, window.innerWidth - ox - 24);
   const ah = Math.max(240, window.innerHeight - oy - 24);
-  const cols = state.cols === 1 ? 1 : 2;
+  const cols = colsOverride ?? (state.cols === 1 ? 1 : 2);
   const rows = Math.max(1, Math.ceil(count / cols));
   const cw = aw / cols, ch = ah / rows;
   return Array.from({ length: count }, (_, i) => {
@@ -393,14 +394,25 @@ function renderOverview(wins: Win[]): string {
   const labels = state.tiled
     ? (() => {
         const start = state.tilePage * state.cols;
-        const visible = wins.slice(start, start + state.cols);
-        return tileRects(visible.length).map((rect, i) => {
+        const visible = state.maximizedId
+          ? wins.filter(w => localUuidFor(w.id) === state.maximizedId)
+          : wins.slice(start, start + state.cols);
+        return tileRects(visible.length, state.maximizedId ? 1 : undefined).map((rect, i) => {
           const w = visible[i];
           const uuid = localUuidFor(w.id);
+          const no = state.maximizedId ? (wins.indexOf(w) + 1) : (start + i + 1);
+          const title = w.alias || w.label || w.name || `号${no}`;
+          const mail = w.email || "";
+          const ip = w.exitIp || w.ip || "";
+          const maxBtn = state.maximizedId
+            ? `<button type="button" data-restore-tile title="还原多屏">⤡ 还原</button>`
+            : `<button type="button" data-maximize-tile="${esc(uuid)}" title="最大化此格">⛶ 最大化</button>`;
           return `<div class="tile-label" style="left:${rect.x}px;top:${rect.labelTop}px;width:${rect.w}px">
-            <b>${esc(w.alias || w.label || w.name)}</b>
-            <span>${esc(w.exitIp || w.ip || "原生窗口")}</span>
-            <button type="button" data-reload-tile="${esc(uuid)}" title="该号卡住时点这里重载">⟳ 重载</button>
+            <b>号${no}</b>
+            <span class="tile-mail">${esc(mail || title)}</span>
+            <span class="tile-ip">${esc(ip)}</span>
+            <button type="button" data-reload-tile="${esc(uuid)}" title="重载此格">⟳</button>
+            ${maxBtn}
           </div>`;
         }).join("");
       })()
@@ -517,6 +529,16 @@ async function bindWorkbench(): Promise<void> {
       void reloadTile(el.dataset.reloadTile || "");
     });
   });
+  document.querySelectorAll<HTMLElement>("[data-maximize-tile]").forEach(el => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      void maximizeTile(el.dataset.maximizeTile || "");
+    });
+  });
+  document.querySelector("[data-restore-tile]")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    void restoreTile();
+  });
   document.querySelector("#help-btn")?.addEventListener("click", () => toast("上号/分配在 QiangAI 网页端「叠号」里操作，点「上号管理 → 原生池」唤起本客户端；多屏工作室点画面切号，Ctrl+Shift+Q 返回"));
   document.querySelector("#logout-btn")?.addEventListener("click", () => {
     // 先同步清掉内存会话，避免异步 backToWorkbench 结束后又把工作台渲染回来。
@@ -557,8 +579,14 @@ async function bindWorkbench(): Promise<void> {
     bindSidebarItems();
   });
   document.querySelector("#add-account-btn")?.addEventListener("click", () => {
-    state.addOpen = true;
-    renderWorkbench();
+    void (async () => {
+      try { await invoke("qiang_back"); } catch { /* ignore */ }
+      state.activeId = "";
+      state.tiled = false;
+      state.maximizedId = "";
+      state.addOpen = true;
+      renderWorkbench();
+    })();
   });
   document.querySelector("#add-close")?.addEventListener("click", () => {
     state.addOpen = false;
@@ -652,6 +680,32 @@ async function reloadTile(uuid: string): Promise<void> {
     await invoke("qiang_reload_tile", { providerId: "muse", uuid });
     toast("已重新加载该号原生画面");
   } catch (e) { toast(`重载失败：${String(e)}`); }
+}
+
+/* 最大化某一格：只铺该号、占满整个工作区；再点标签栏「还原」回多屏 */
+async function maximizeTile(uuid: string): Promise<void> {
+  if (!uuid) return toast("该号尚未同步到本地");
+  const seq = ++tileApplySeq;
+  state.maximizedId = uuid;
+  state.tiled = true;
+  state.activeId = "";
+  renderWorkbench();
+  toast("正在放大此格…");
+  void (async () => {
+    try {
+      await invoke("qiang_back");
+      if (seq !== tileApplySeq) return;
+      await invoke("qiang_tile", { uuids: [uuid], cols: 1, offsetX: 0 });
+      if (seq !== tileApplySeq) return;
+      toast("已最大化此格；点标签栏「⤡ 还原」回到多屏");
+    } catch (e) { if (seq === tileApplySeq) toast(`放大失败：${String(e)}`); }
+  })();
+}
+
+async function restoreTile(): Promise<void> {
+  state.maximizedId = "";
+  if (state.tab === "overview") void applyTile();
+  else { hideNativeViews(); renderWorkbench(); }
 }
 
 /* 进入总览时自动平铺：首次进入或刷新后，若尚未平铺则平铺原生画面 */
