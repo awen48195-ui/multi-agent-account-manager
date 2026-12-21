@@ -57,6 +57,62 @@ static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 #[cfg(desktop)]
 static MANAGER_UI_MOUNTED: AtomicBool = AtomicBool::new(false);
 
+/// 关闭时若优雅退出被卡住（如 WebView2 异常），兜底强制结束进程，保证窗口一定能关。
+#[cfg(desktop)]
+fn force_exit_fallback(delay_ms: u64) {
+  std::thread::spawn(move || {
+    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+    std::process::exit(0);
+  });
+}
+
+#[cfg(all(desktop, windows))]
+fn qiang_running_lock_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+  app
+    .path()
+    .app_local_data_dir()
+    .or_else(|_| app.path().app_data_dir())
+    .ok()
+    .map(|d| d.join("nativepool.running"))
+}
+
+#[cfg(all(desktop, windows))]
+fn clear_qiang_running_lock(app: &tauri::AppHandle) {
+  if let Some(p) = qiang_running_lock_path(app) {
+    let mine = std::process::id().to_string();
+    if let Ok(text) = std::fs::read_to_string(&p) {
+      if text.trim() == mine {
+        let _ = std::fs::remove_file(p);
+      }
+    }
+  }
+}
+
+#[cfg(all(desktop, windows))]
+fn windows_pid_alive(pid: u32) -> bool {
+  if pid == 0 {
+    return false;
+  }
+  #[link(name = "kernel32")]
+  extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+    fn GetExitCodeProcess(process: *mut std::ffi::c_void, code: *mut u32) -> i32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+  }
+  const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+  const STILL_ACTIVE: u32 = 259;
+  unsafe {
+    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if h.is_null() {
+      return false;
+    }
+    let mut code: u32 = 0;
+    let ok = GetExitCodeProcess(h, &mut code);
+    CloseHandle(h);
+    ok != 0 && code == STILL_ACTIVE
+  }
+}
+
 #[derive(Default)]
 struct QiangSessionState {
   base_url: Mutex<Option<String>>,
@@ -4074,6 +4130,30 @@ pub fn run() {
 
       #[cfg(desktop)]
       {
+        #[cfg(windows)]
+        let qiang_local_dir = app
+          .path()
+          .app_local_data_dir()
+          .or_else(|_| app.path().app_data_dir())?;
+        // 上次异常退出（崩溃 / 被强杀）会留下占着数据目录的 msedgewebview2，
+        // 新实例直接创建 WebView 会卡死成白屏且关不掉。检测到遗留锁且属主进程已不在时先清理。
+        #[cfg(windows)]
+        if let Some(lock) = qiang_running_lock_path(app.handle()) {
+          let mut owns_lock = true;
+          if let Ok(text) = std::fs::read_to_string(&lock) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+              if pid != std::process::id() && windows_pid_alive(pid) {
+                owns_lock = false;
+              }
+            }
+          }
+          if owns_lock {
+            if lock.exists() {
+              platform::cleanup_stale_webview2_for_app();
+            }
+            let _ = std::fs::write(&lock, std::process::id().to_string());
+          }
+        }
         use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
         use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -4094,6 +4174,9 @@ pub fn run() {
             "tray_toggle" => SessionManager::toggle_main_window(app_handle),
             "tray_quit" => {
               QUIT_REQUESTED.store(true, Ordering::SeqCst);
+              #[cfg(windows)]
+              clear_qiang_running_lock(app_handle);
+              force_exit_fallback(1500);
               app_handle.exit(0);
             }
             _ => {}
@@ -4139,14 +4222,9 @@ pub fn run() {
         );
 
         #[cfg(windows)]
-        let win_wv_base_dir = app
-          .path()
-          .app_local_data_dir()
-          .or_else(|_| app.path().app_data_dir())?;
+        let win_wv_base_dir = qiang_local_dir.clone();
         #[cfg(windows)]
         let win_use_sw = platform::windows_manager_should_use_sw_render(&win_wv_base_dir);
-        #[cfg(windows)]
-        let win_sw_flag_path = platform::windows_manager_sw_flag_path(&win_wv_base_dir);
 
         let build_manager_wv = |#[allow(unused_variables)] sw_mode: bool| {
           let builder =
@@ -4181,28 +4259,11 @@ pub fn run() {
           .unwrap_or_else(|| tauri::LogicalSize::new(1240.0, 800.0).into());
 
         #[cfg(windows)]
-        let (win_in_sw, _manager_wv) = match main_window.add_child(
+        let _manager_wv = main_window.add_child(
           build_manager_wv(win_use_sw),
           tauri::PhysicalPosition::new(0, 0),
           init_child_size,
-        ) {
-          Ok(wv) => (win_use_sw, wv),
-          Err(_) if !win_use_sw => {
-            if let Some(parent) = win_sw_flag_path.parent() {
-              let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(&win_sw_flag_path, b"1");
-            (
-              true,
-              main_window.add_child(
-                build_manager_wv(true),
-                tauri::PhysicalPosition::new(0, 0),
-                init_child_size,
-              )?,
-            )
-          }
-          Err(err) => return Err(err.into()),
-        };
+        )?;
         #[cfg(not(windows))]
         let _manager_wv = main_window.add_child(
           build_manager_wv(false),
@@ -4212,11 +4273,9 @@ pub fn run() {
         #[cfg(windows)]
         {
           platform::lock_windows_manager_webview_zoom(&_manager_wv, initial_zoom);
-          platform::attach_windows_manager_recovery(&_manager_wv, win_sw_flag_path.clone());
+          platform::attach_windows_manager_recovery(&_manager_wv);
           let app_wd = app.handle().clone();
           let mgr_wd = Arc::clone(&session_mgr);
-          let wv_base_wd = win_wv_base_dir.clone();
-          let sw_flag_wd = win_sw_flag_path.clone();
           tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             if MANAGER_UI_MOUNTED.load(Ordering::SeqCst) {
@@ -4225,50 +4284,6 @@ pub fn run() {
             mgr_wd.recompute_desktop_bounds(&app_wd).await;
             if let Some(wv) = app_wd.get_webview("manager") {
               platform::force_show_and_reload_windows_webview(&wv);
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-            if MANAGER_UI_MOUNTED.load(Ordering::SeqCst) || win_in_sw {
-              return;
-            }
-            if let Some(parent) = sw_flag_wd.parent() {
-              let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(&sw_flag_wd, b"1");
-            if let Some(old_wv) = app_wd.get_webview("manager") {
-              let _ = old_wv.close();
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            let Some(win) = app_wd.get_window("main") else {
-              return;
-            };
-            let size: tauri::Size = win
-              .inner_size()
-              .ok()
-              .filter(|s| s.width > 0 && s.height > 0)
-              .map(Into::into)
-              .unwrap_or_else(|| tauri::LogicalSize::new(1240.0, 800.0).into());
-            let safe_dir = wv_base_wd.join("manager-webview2-safe");
-            let _ = std::fs::create_dir_all(&safe_dir);
-            let safe_args = platform::windows_manager_webview_args(true);
-            let safe_builder =
-              tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("qiang.html".into()))
-                .disable_drag_drop_handler()
-                .data_directory(safe_dir)
-                .additional_browser_args(&safe_args)
-                .on_navigation(|url| {
-                  url.as_str() == "about:blank"
-                    || url.scheme() == "tauri"
-                    || url.domain() == Some("tauri.localhost")
-                    || (cfg!(dev) && url.host_str() == Some("localhost"))
-                });
-            if let Ok(new_wv) = win.add_child(
-              safe_builder,
-              tauri::PhysicalPosition::new(0, 0),
-              size,
-            ) {
-              platform::lock_windows_manager_webview_zoom(&new_wv, mgr_wd.ui_zoom_factor());
-              platform::attach_windows_manager_recovery(&new_wv, sw_flag_wd);
-              mgr_wd.recompute_desktop_bounds(&app_wd).await;
             }
           });
         }
@@ -4323,7 +4338,11 @@ pub fn run() {
                 *qs.base_url.lock().unwrap() = None;
                 *qs.cookie.lock().unwrap() = None;
               }
+              #[cfg(windows)]
+              clear_qiang_running_lock(&app_for_resize);
               QUIT_REQUESTED.store(true, Ordering::SeqCst);
+              // 即使 WebView2 销毁卡住，也保证 1.5 秒内真正退出进程，不会再出现"关不掉"。
+              force_exit_fallback(1500);
               app_for_resize.exit(0);
               return;
             }

@@ -5187,29 +5187,63 @@ pub fn windows_manager_sw_flag_path(base_dir: &std::path::Path) -> std::path::Pa
 
 #[cfg(windows)]
 pub fn windows_manager_should_use_sw_render(base_dir: &std::path::Path) -> bool {
-  let flag_path = windows_manager_sw_flag_path(base_dir);
+  // 旧版本在 GPU 进程异常后会永久写 flag 并切到独立数据目录，导致两套用户数据目录并存、
+  // 残留 WebView2 进程占住目录，新实例就会白屏。这里不再信任历史 flag，直接清掉。
+  let _ = std::fs::remove_file(windows_manager_sw_flag_path(base_dir));
   if let Ok(v) = std::env::var("MAAM_WEBVIEW2_SW") {
-    match v.trim().to_ascii_lowercase().as_str() {
-      "1" | "true" | "yes" => return true,
-      "0" | "false" | "no" => {
-        let _ = std::fs::remove_file(&flag_path);
-        return false;
-      }
-      _ => {}
-    }
-  }
-  if let Ok(meta) = std::fs::metadata(&flag_path) {
-    if let Ok(modified) = meta.modified() {
-      if let Ok(age) = std::time::SystemTime::now().duration_since(modified) {
-        if age > std::time::Duration::from_secs(7 * 24 * 3600) {
-          let _ = std::fs::remove_file(&flag_path);
-          return false;
-        }
-      }
-    }
-    return true;
+    return matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
   }
   false
+}
+
+/// 清理上一次异常退出遗留的本应用 WebView2 进程。
+/// 遗留的 msedgewebview2 会占住用户数据目录，导致新实例 WebView 创建失败（白屏且关不掉）。
+#[cfg(windows)]
+pub fn cleanup_stale_webview2_for_app() {
+  use base64::Engine;
+  use std::os::windows::process::CommandExt;
+  use std::process::{Command, Stdio};
+  use std::time::{Duration, Instant};
+
+  let script = r#"$procs = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*com.qiangai.nativepool*' }; foreach ($p in $procs) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }"#;
+  let mut utf16 = Vec::with_capacity(script.len() * 2);
+  for unit in script.encode_utf16() {
+    utf16.extend_from_slice(&unit.to_le_bytes());
+  }
+  let encoded = base64::engine::general_purpose::STANDARD.encode(&utf16);
+  let Ok(mut child) = Command::new("powershell")
+    .args([
+      "-NoProfile",
+      "-NonInteractive",
+      "-WindowStyle",
+      "Hidden",
+      "-EncodedCommand",
+      &encoded,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .creation_flags(0x08000000)
+    .spawn()
+  else {
+    return;
+  };
+  let deadline = Instant::now() + Duration::from_secs(6);
+  loop {
+    match child.try_wait() {
+      Ok(Some(_)) => break,
+      Ok(None) if Instant::now() < deadline => {
+        std::thread::sleep(Duration::from_millis(80));
+      }
+      _ => {
+        let _ = child.kill();
+        let _ = child.wait();
+        break;
+      }
+    }
+  }
+  // 给被结束的 WebView2 留一点释放数据目录锁的时间。
+  std::thread::sleep(Duration::from_millis(400));
 }
 
 #[cfg(windows)]
@@ -5222,7 +5256,7 @@ pub fn windows_manager_webview_args(software_render: bool) -> String {
 }
 
 #[cfg(windows)]
-pub fn attach_windows_manager_recovery(webview: &tauri::Webview, sw_flag_path: std::path::PathBuf) {
+pub fn attach_windows_manager_recovery(webview: &tauri::Webview) {
   let _ = webview.with_webview(move |pwv| unsafe {
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::Arc;
@@ -5240,7 +5274,6 @@ pub fn attach_windows_manager_recovery(webview: &tauri::Webview, sw_flag_path: s
     if let Ok(core) = controller.CoreWebView2() {
       let reload_count = Arc::new(AtomicU8::new(0));
       let reload_count_cb = Arc::clone(&reload_count);
-      let flag_cb = sw_flag_path.clone();
       let handler = ProcessFailedEventHandler::create(Box::new(move |view, args| {
         let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
         if let Some(a) = args {
@@ -5252,10 +5285,6 @@ pub fn attach_windows_manager_recovery(webview: &tauri::Webview, sw_flag_path: s
           || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
           || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED;
         if is_fatal_render_or_gpu {
-          if let Some(parent) = flag_cb.parent() {
-            let _ = std::fs::create_dir_all(parent);
-          }
-          let _ = std::fs::write(&flag_cb, b"1");
           if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED
             && reload_count_cb.fetch_add(1, Ordering::SeqCst) < 3
           {
