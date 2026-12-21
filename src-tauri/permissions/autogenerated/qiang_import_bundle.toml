@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-import-bundle"
+description = "Enables the qiang_import_bundle command without any pre-configured scope."
+commands.allow = ["qiang_import_bundle"]
+
+[[permission]]
+identifier = "deny-qiang-import-bundle"
+description = "Denies the qiang_import_bundle command without any pre-configured scope."
+commands.deny = ["qiang_import_bundle"]
