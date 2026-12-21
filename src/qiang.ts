@@ -888,6 +888,7 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
   const uuid = directUuid || localUuidFor(id);
   if (!uuid) return toast("该号还未同步到本地，请先点左侧「刷新」");
   const seq = ++nativeOpenSeq;
+  const wasTiled = state.tiled;
   state.activeId = id;
   state.focusId = id;
   state.tiled = false;
@@ -897,8 +898,9 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
   else toast("正在打开该号原生画面…");
   void (async () => {
     try {
-      // 始终先收起旧的原生窗口（单号/平铺）再切目标号，避免上一个号的画面残留在账号池/多屏后面。
-      await invoke("qiang_back").catch(() => undefined);
+      // 从多屏平铺切过来才需要 qiang_back 清掉平铺；从账号池单号切号时
+      // switch_account 自己会隐藏旧窗口，省掉一次往返，点哪个出哪个。
+      if (wasTiled) await invoke("qiang_back").catch(() => undefined);
       if (seq !== nativeOpenSeq) return;
       const snap = await invoke<ManagerState>("switch_account", { providerId: "muse", uuid });
       if (seq !== nativeOpenSeq) return;
