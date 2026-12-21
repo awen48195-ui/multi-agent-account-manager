@@ -156,6 +156,29 @@ async fn qiang_fetch_bundle(state: State<'_, Arc<QiangSessionState>>) -> Result<
   Ok(body)
 }
 
+/// 只下载用户勾选的号：POST /api/muse/desktop-bundle.maam {ids}
+async fn qiang_fetch_bundle_selected(
+  state: State<'_, Arc<QiangSessionState>>,
+  ids: Vec<String>,
+) -> Result<String, String> {
+  let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
+  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let response = client
+    .post(format!("{base}/api/muse/desktop-bundle.maam"))
+    .header(reqwest::header::COOKIE, cookie)
+    .json(&serde_json::json!({ "ids": ids }))
+    .send()
+    .await
+    .map_err(|e| format!("下载所选号包失败：{e}"))?;
+  let status = response.status();
+  let body = response.text().await.map_err(|e| e.to_string())?;
+  if !status.is_success() {
+    return Err(qiang_http_error(status, &body));
+  }
+  Ok(body)
+}
+
 #[tauri::command]
 async fn qiang_logout(state: State<'_, Arc<QiangSessionState>>) -> Result<(), String> {
   *state.base_url.lock().unwrap() = None;
@@ -353,9 +376,13 @@ async fn qiang_open_download_dir(directory: Option<String>) -> Result<(), String
 async fn qiang_save_bundle(
   app: tauri::AppHandle,
   state: State<'_, Arc<QiangSessionState>>,
+  ids: Option<Vec<String>>,
 ) -> Result<bool, String> {
   use tauri_plugin_dialog::DialogExt;
-  let text = qiang_fetch_bundle(state).await?;
+  let text = match ids {
+    Some(ids) if !ids.is_empty() => qiang_fetch_bundle_selected(state, ids).await?,
+    _ => qiang_fetch_bundle(state).await?,
+  };
   let (sender, receiver) = tokio::sync::oneshot::channel();
   app.dialog().file().save_file(move |path| { let _ = sender.send(path); });
   let picked = receiver.await.map_err(|_| "无法打开保存框".to_string())?;
