@@ -3239,6 +3239,39 @@ impl SessionManager {
     Ok(snap)
   }
 
+  /// QiangAI 原生号池：只更新视频/图片保存目录，不触碰其它设置。
+  pub async fn set_download_directory(&self, directory: Option<String>) -> Result<Option<String>, String> {
+    #[cfg(desktop)]
+    {
+      let next = match directory {
+        None => None,
+        Some(raw) if raw.trim().is_empty() => None,
+        Some(raw) => {
+          let path = PathBuf::from(raw.trim());
+          if !path.is_absolute() || !path.is_dir() {
+            return Err("保存位置不可用，请重新选择".to_string());
+          }
+          Some(path)
+        }
+      };
+      let mut locked = self.inner.lock().await;
+      let previous = locked.store.settings.download_directory.clone();
+      locked.store.settings.download_directory = next.clone();
+      if let Err(err) = locked.persist_metadata() {
+        locked.store.settings.download_directory = previous;
+        return Err(err);
+      }
+      *self.download_directory.write().unwrap() = next.clone();
+      self.mark_store_dirty();
+      Ok(next.map(|path| path.to_string_lossy().into_owned()))
+    }
+    #[cfg(not(desktop))]
+    {
+      let _ = directory;
+      Ok(None)
+    }
+  }
+
   pub async fn reveal_downloaded_file(&self, download_id: u64) -> Result<(), String> {
     #[cfg(desktop)]
     {
