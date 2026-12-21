@@ -3719,13 +3719,28 @@ impl SessionManager {
 
     let zoom_x = locked.desktop_css_zoom_x.clamp(0.5, 3.0);
     let zoom_y = locked.desktop_css_zoom_y.clamp(0.5, 3.0);
-    let left_pane_w = (locked.desktop_left_pane_width * zoom_x).clamp(0.0, (win_w - 240.0).max(0.0));
-    let top_offset_w = (locked.desktop_top_offset * zoom_y).clamp(0.0, (win_h - 120.0).max(0.0));
+    // QiangAI 原生号池有独立两行顶栏和左侧账号池：单号原生窗口必须框在右侧内容区，
+    // 不能压住顶栏/侧栏。旧叠号器保持原参数。
+    let is_qiang_native_pool = app
+      .config()
+      .identifier
+      .eq_ignore_ascii_case("com.qiangai.nativepool");
+    let (left_pane_w, top_offset_w) = if is_qiang_native_pool {
+      (356.0 * zoom_x, 104.0 * zoom_y)
+    } else {
+      (
+        (locked.desktop_left_pane_width * zoom_x).clamp(0.0, (win_w - 240.0).max(0.0)),
+        (locked.desktop_top_offset * zoom_y).clamp(0.0, (win_h - 120.0).max(0.0)),
+      )
+    };
     let left_phys = ((left_pane_w * scale).round().max(0.0) as u32).min(phys_size.width);
     let top_phys = ((top_offset_w * scale).round().max(0.0) as u32).min(phys_size.height);
-    let right_inset_phys = ((locked.desktop_right_inset * zoom_x * scale).round().max(0.0) as u32)
+    let qiang_gap = if is_qiang_native_pool { (10.0_f64 * scale).round() as u32 } else { 0 };
+    let right_inset_phys = (((locked.desktop_right_inset * zoom_x * scale).round().max(0.0) as u32)
+      + qiang_gap)
       .min(phys_size.width.saturating_sub(left_phys));
-    let bottom_inset_phys = ((locked.desktop_bottom_inset * zoom_y * scale).round().max(0.0) as u32)
+    let bottom_inset_phys = (((locked.desktop_bottom_inset * zoom_y * scale).round().max(0.0) as u32)
+      + qiang_gap)
       .min(phys_size.height.saturating_sub(top_phys));
     let drawer_w = DESKTOP_RIGHT_DRAWER_WIDTH * zoom_x;
     let right_inset_logical = locked.desktop_right_inset * zoom_x;
