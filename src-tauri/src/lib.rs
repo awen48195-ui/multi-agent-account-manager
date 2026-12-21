@@ -392,6 +392,34 @@ async fn qiang_save_bundle(
   Ok(true)
 }
 
+/// 导入原生号包：弹窗选择 .maam / .json 号包文件，读入文本后走号包导入恢复登录态。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_import_bundle(
+  app: tauri::AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  passphrase: String,
+) -> Result<serde_json::Value, String> {
+  use tauri_plugin_dialog::DialogExt;
+  let (sender, receiver) = tokio::sync::oneshot::channel();
+  app.dialog().file().pick_file(move |path| { let _ = sender.send(path); });
+  let picked = receiver.await.map_err(|_| "无法打开文件选择框".to_string())?;
+  let Some(fp) = picked else {
+    return Ok(serde_json::json!({ "imported": 0 }));
+  };
+  let path = fp.into_path().map_err(|e| format!("路径无效：{e}"))?;
+  let text = std::fs::read_to_string(&path)
+    .map_err(|e| format!("读取号包失败：{e}"))?;
+  let res = mgr
+    .import_sync_bundle(&app, &text, &passphrase, true, false)
+    .await
+    .map_err(|e| format!("导入号包失败：{e}"))?;
+  let imported = res.summary.added_accounts
+    + res.summary.updated_accounts
+    + res.summary.imported_cookie_accounts;
+  Ok(serde_json::json!({ "imported": imported }))
+}
+
 /// 打开 qiang-ai 管理后台窗口（上号/分配/账号池），复用已登录的会话 Cookie。
 /// 仅管理员使用：成员端登录态本身无管理权限，接口会拒绝。
 #[tauri::command]
@@ -4390,6 +4418,8 @@ pub fn run() {
       qiang_wall_jpg,
       #[cfg(desktop)]
       qiang_save_bundle,
+      #[cfg(desktop)]
+      qiang_import_bundle,
       #[cfg(desktop)]
       qiang_tile,
       #[cfg(desktop)]
