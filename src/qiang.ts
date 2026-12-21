@@ -1100,8 +1100,12 @@ async function openNewAccountFast(newId: string, label: string): Promise<void> {
   try {
     const bundleText = await invoke<string>("qiang_fetch_bundle_selected", { ids: [newId] });
     await invoke("qiang_import_bundle_text", { bundleText, passphrase: state.passphrase });
-    const snap = await invoke<ManagerState>("get_manager_state");
+    const [snap, assigned] = await Promise.all([
+      invoke<ManagerState>("get_manager_state"),
+      invoke<AssignedResult>("qiang_fetch_accounts"),
+    ]);
     state.accounts = snap.accounts || [];
+    state.assigned = assigned.accounts || [];
     await refreshWindows();
     const local = state.accounts.find(a => a.alias === newId || a.alias === label);
     if (local?.uuid) {
