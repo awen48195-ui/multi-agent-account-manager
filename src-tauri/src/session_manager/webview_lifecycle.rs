@@ -2319,6 +2319,14 @@ impl SessionManager {
     } else if !keep_offscreen_win {
       let _ = webview.hide();
     }
+    // WebView 刚创建时布局里还没有它（open_desktop_session 的首次 apply 发生在创建之前）。
+    // Windows 上立刻再应用一次布局：未提交的前台账号也要露出正在加载的页面，
+    // 否则用户看到的是空白直到首帧检测完成（新号登录页要等几十秒甚至被误判超时）。
+    #[cfg(windows)]
+    {
+      let locked = self.inner.lock().await;
+      Self::apply_desktop_layout_locked(app, &locked);
+    }
     self.navigate_desktop_account(app, &webview, key, view_instance_id, load_gen).await
   }
 
