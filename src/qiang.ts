@@ -28,7 +28,7 @@ const state = {
   connected: false,
   busy: false,
   error: "",
-  tab: "pool" as "overview" | "pool" | "add" | "assign",
+  tab: "pool" as "overview" | "pool" | "assign",
   cols: 1 as 1 | 2 | 4,
   tilePage: 0,
   switching: false,
@@ -43,6 +43,8 @@ const state = {
   passphrase: localStorage.getItem("qiang_passphrase") || "Muse@2026Share",
   rememberPass: localStorage.getItem("qiang_remember_pass") !== "0",
   notes: JSON.parse(localStorage.getItem("qiang_notes") || "{}") as Record<string, string>,
+  search: "",
+  addOpen: false,
 };
 
 let workbenchKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
@@ -292,7 +294,6 @@ function tabsHtml(): string {
   const tabs: [string, string][] = [
     ["pool", "账号池"],
     ["overview", "多屏工作室"],
-    ["add", "添加新账号"],
     ["assign", "分配原生号"],
   ];
   return `<div class="tabs">${tabs.map(([k, label]) =>
@@ -301,8 +302,14 @@ function tabsHtml(): string {
 }
 
 /* 账号池板块：点任意号，右侧原生窗口切到该号 */
-function sidebarHtml(): string {
-  const items = sortByAccountNo(state.windows).map((w) => `
+function sideListHtml(): string {
+  const q = state.search.trim().toLowerCase();
+  const list = sortByAccountNo(state.windows).filter((w) => {
+    if (!q) return true;
+    return [w.alias, w.label, w.name, w.email, w.note, state.notes[w.id], w.ip, w.exitIp]
+      .some((v) => String(v || "").toLowerCase().includes(q));
+  });
+  const items = list.map((w) => `
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
       <div class="avatar">${esc((w.alias || w.label || w.name || "号").slice(0, 2))}</div>
       <div class="acct-main">
@@ -312,12 +319,19 @@ function sidebarHtml(): string {
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
       </div>
     </div>`).join("");
+  return items || `<div class="hint" style="padding:12px">${q ? "没有匹配的号" : "暂无分配号，让管理员在 qiang-ai 网页端分配后点刷新。"}</div>`;
+}
+
+function sidebarHtml(): string {
   return `<aside class="sidebar">
     <div class="side-head">
       <div class="side-title"><b>账号池</b><span>${state.windows.length} 个号</span></div>
-      <div class="hint" style="margin-top:6px">点号 → 右侧出该号原生窗口 · 快捷键 Ctrl+Shift+Q 返回工作台</div>
+      <div class="side-tools">
+        <div class="side-search"><span>⌕</span><input id="account-search" type="search" placeholder="搜索账号、邮箱、备注…" value="${esc(state.search)}" /></div>
+        <button type="button" id="add-account-btn" title="添加新账号">+</button>
+      </div>
     </div>
-    <div class="side-list">${items || `<div class="hint" style="padding:12px">暂无分配号，让管理员在 qiang-ai 网页端分配后点刷新。</div>`}</div>
+    <div class="side-list">${sideListHtml()}</div>
   </aside>`;
 }
 
@@ -333,10 +347,15 @@ function renderWorkbench(): void {
       <div class="main ${state.tab === "overview" && state.tiled ? "tiled" : ""}">
         ${state.tab === "overview" ? renderOverview(wins) : ""}
         ${state.tab === "pool" ? renderPool() : ""}
-        ${state.tab === "add" ? renderAdd() : ""}
         ${state.tab === "assign" ? renderAssign() : ""}
       </div>
     </div>
+    ${state.addOpen ? `<div class="modal-mask" id="add-mask">
+      <div class="modal-box">
+        <div class="modal-head"><b>添加新账号</b><button type="button" id="add-close">×</button></div>
+        ${renderAdd()}
+      </div>
+    </div>` : ""}
   </div>`;
   bindWorkbench();
 }
@@ -403,7 +422,7 @@ const DEFAULT_PROXY_OPTIONS = [
 
 function renderAdd(): string {
   return `<div class="panel"><h3>添加新账号</h3>
-    <p class="hint">选好出口 IP 后，登录与该号后续使用都走同一条线路；创建后会弹出 Muse 登录页，登录完成回到「多屏工作室」刷新。</p>
+    <p class="hint">选好出口 IP 后，登录与该号后续使用都走同一条线路；创建后服务器立即弹出 Muse 登录页，客户端同步后直接打开该号原生画面。</p>
     <form id="add-form">
       <div class="form-grid">
         <div class="field"><label>备注 / 号名</label><input id="new-name" required placeholder="如 号11" /></div>
@@ -423,6 +442,25 @@ function renderAssign(): string {
     <p class="hint">管理员专用：选成员 + 勾选要分配的号，保存后成员客户端刷新即可看到。一号一人，不重叠。</p>
     <div id="assign-area"><div class="hint">加载中…</div></div>
   </div>`;
+}
+
+function bindSidebarItems(): void {
+  document.querySelectorAll<HTMLElement>("[data-native]").forEach(el => {
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); void openNative(el.dataset.native!); });
+  });
+  document.querySelectorAll<HTMLElement>("[data-note]").forEach(el => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = el.dataset.note || "";
+      const current = state.notes[id] || state.windows.find(w => w.id === id)?.note || "";
+      const next = window.prompt("给这个号写备注（只保存在本机）", current);
+      if (next === null) return;
+      const value = next.trim().slice(0, 100);
+      if (value) state.notes[id] = value; else delete state.notes[id];
+      localStorage.setItem("qiang_notes", JSON.stringify(state.notes));
+      renderWorkbench();
+    });
+  });
 }
 
 async function bindWorkbench(): Promise<void> {
@@ -510,21 +548,24 @@ async function bindWorkbench(): Promise<void> {
   document.querySelectorAll<HTMLElement>("[data-open]").forEach(el => {
     el.addEventListener("click", () => void loadImage(el.dataset.open!));
   });
-  document.querySelectorAll<HTMLElement>("[data-native]").forEach(el => {
-    el.addEventListener("click", (ev) => { ev.stopPropagation(); void openNative(el.dataset.native!); });
+  bindSidebarItems();
+  document.querySelector<HTMLInputElement>("#account-search")?.addEventListener("input", (ev) => {
+    state.search = (ev.target as HTMLInputElement).value;
+    const list = document.querySelector<HTMLElement>(".side-list");
+    if (list) list.innerHTML = sideListHtml();
+    bindSidebarItems();
   });
-  document.querySelectorAll<HTMLElement>("[data-note]").forEach(el => {
-    el.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const id = el.dataset.note || "";
-      const current = state.notes[id] || state.windows.find(w => w.id === id)?.note || "";
-      const next = window.prompt("给这个号写备注（只保存在本机）", current);
-      if (next === null) return;
-      const value = next.trim().slice(0, 100);
-      if (value) state.notes[id] = value; else delete state.notes[id];
-      localStorage.setItem("qiang_notes", JSON.stringify(state.notes));
-      renderWorkbench();
-    });
+  document.querySelector("#add-account-btn")?.addEventListener("click", () => {
+    state.addOpen = true;
+    renderWorkbench();
+  });
+  document.querySelector("#add-close")?.addEventListener("click", () => {
+    state.addOpen = false;
+    renderWorkbench();
+  });
+  document.querySelector("#add-mask")?.addEventListener("click", (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.id === "add-mask") { state.addOpen = false; renderWorkbench(); }
   });
   document.querySelectorAll<HTMLElement>("[data-copy]").forEach(el => {
     el.addEventListener("click", (ev) => {
@@ -542,10 +583,13 @@ async function bindWorkbench(): Promise<void> {
     const ip = (document.querySelector<HTMLSelectElement>("#new-ip")?.value || "ip1").trim();
     if (!name) return;
     try {
-      await api("/api/muse/hub-create", "POST", { name, email, ip });
-      toast("已创建并弹出登录页；该号登录与使用都走所选出口");
+      const created = await api("/api/muse/hub-create", "POST", { name, email, ip });
+      const newId = String(created.id || "");
+      state.addOpen = false;
+      renderWorkbench();
+      toast("已创建并在服务器打开登录，正在同步原生画面…");
       addForm.reset();
-      void refreshWindows();
+      await syncAccounts(newId);
     } catch (e) { toast(`创建失败：${String(e)}`); }
   });
 }
@@ -794,7 +838,7 @@ async function loadAssign(): Promise<void> {
   } catch (e) { area.innerHTML = `<div class="error">加载失败：${esc(String(e))}</div>`; }
 }
 
-async function syncAccounts(): Promise<void> {
+async function syncAccounts(openId = ""): Promise<void> {
   state.busy = true; state.error = "";
   setLoginBusy(true, "同步中…");
   showLoginError("");
@@ -824,6 +868,19 @@ async function syncAccounts(): Promise<void> {
     hideNativeViews();
     await refreshWindows();
     toast(`已同步 ${state.assigned.length} 个分配号`);
+    // 新建号：等服务器分配/号包同步落地，然后直接打开该号原生画面
+    if (openId) {
+      for (let i = 0; i < 8; i++) {
+        const win = state.windows.find(w => w.id === openId);
+        if (win && localUuidFor(win.id)) {
+          await openNative(win.id);
+          return;
+        }
+        await new Promise<void>(r => setTimeout(r, 1200));
+        await refreshWindows();
+      }
+      toast("新号已创建，但原生画面还没就绪；请稍后在账号池点它");
+    }
   } catch (e) {
     state.error = String(e); state.busy = false;
     setLoginBusy(false);
