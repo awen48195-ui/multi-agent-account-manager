@@ -411,7 +411,7 @@ async fn qiang_import_bundle(
   let text = std::fs::read_to_string(&path)
     .map_err(|e| format!("读取号包失败：{e}"))?;
   let res = mgr
-    .import_sync_bundle(&app, &text, &passphrase, true, false)
+    .import_sync_bundle(&app, text, passphrase, true, false)
     .await
     .map_err(|e| format!("导入号包失败：{e}"))?;
   let imported = res.summary.added_accounts
