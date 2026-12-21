@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>QiangAI 原生号池 v0.9.14</title>
+    <title>QiangAI 原生号池 v0.9.15</title>
     <style>
       :root {
         color-scheme: light;
@@ -188,15 +188,17 @@
       .main.tiled { background: #1f2937; padding: 0; }
       .main.tiled .toolbar { display: none; }
       .tile-label {
-        position: fixed; z-index: 20; height: 30px; box-sizing: border-box;
-        display: flex; align-items: center; gap: 10px; padding: 0 10px;
-        color: #e5e7eb; font-size: 12px; pointer-events: auto;
+        position: fixed; z-index: 20; height: 36px; box-sizing: border-box;
+        display: flex; align-items: center; gap: 8px; padding: 0 10px;
+        background: #111827; border: 1px solid #374151; border-bottom: 0;
+        border-radius: 6px 6px 0 0; color: #e5e7eb; font-size: 12px; pointer-events: auto;
       }
-      .tile-label b { color: #fff; font-size: 13px; }
-      .tile-label span { flex: 1; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tile-label b { color: #fff; font-size: 13px; flex-shrink: 0; }
+      .tile-label .tile-mail { flex: 1; min-width: 0; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tile-label .tile-ip { opacity: .6; font-size: 11px; flex-shrink: 0; }
       .tile-label button {
         border: 1px solid #4b5563; background: #374151; color: #fff;
-        border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer;
+        border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; flex-shrink: 0;
       }
       .tile-label button:hover { background: #4b5563; }
       .modal-mask { position: fixed; inset: 0; z-index: 5000; background: rgba(15,23,42,.45); display: grid; place-items: center; }
