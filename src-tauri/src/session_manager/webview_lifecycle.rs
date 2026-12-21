@@ -2219,7 +2219,7 @@ impl SessionManager {
   ) -> Result<(), String> {
     let main_win = app.get_window("main").ok_or_else(|| "主窗口不存在".to_string())?;
     let (init_pos, init_size) = Self::initial_hidden_child_rect(&main_win);
-    let (proxy_url, timezone, provider_spec, desktop_bridge_js) = {
+    let (proxy_url, timezone, provider_spec, desktop_bridge_js, badge_alias) = {
         let locked = self.inner.lock().await;
         if !Self::is_view_instance_valid(&locked, key, view_instance_id) {
           return Ok(());
@@ -2250,18 +2250,20 @@ impl SessionManager {
           &remote_hosts,
           true,
         );
+        let badge_alias = account.alias.clone();
         (
           Self::resolve_account_effective_proxy(&locked.store, account)?,
           account.timezone.clone(),
           spec,
           bridge_js,
+          badge_alias,
         )
     };
     let badge_info = {
       let ip = proxy_url.as_ref()
         .and_then(|u| u.host_str().map(|h| h.to_string()))
         .unwrap_or_else(|| "本地出口".to_string());
-      serde_json::json!({ "n": account.alias.clone(), "ip": ip }).to_string()
+      serde_json::json!({ "n": badge_alias, "ip": ip }).to_string()
     };
     let build = || self.build_desktop_account_webview(
         app,
