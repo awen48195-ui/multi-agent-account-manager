@@ -91,6 +91,41 @@ impl SessionManager {
     }
     self.sync_visible_extra_view_ids(&locked);
     Self::apply_desktop_layout_locked(app, &locked);
+    // 卡片卡在 loading 时自动重载一次：只在确实还没 paint_ready 的平铺窗口上执行。
+    let stale_labels: Vec<String> = if hidden {
+      Vec::new()
+    } else {
+      locked
+        .warm_pool
+        .values()
+        .filter(|e| extra_keys.contains(&e.account_key) && !e.paint_ready)
+        .map(|e| e.webview_label.clone())
+        .collect()
+    };
+    if !stale_labels.is_empty() {
+      let mgr_bg = Arc::clone(self);
+      let app_bg = app.clone();
+      tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        let still_stale: Vec<String> = {
+          let locked = mgr_bg.inner.lock().await;
+          stale_labels
+            .into_iter()
+            .filter(|label| {
+              locked
+                .warm_pool
+                .values()
+                .any(|e| &e.webview_label == label && !e.paint_ready)
+            })
+            .collect()
+        };
+        for label in still_stale {
+          if let Some(wv) = app_bg.get_webview(&label) {
+            let _ = wv.eval("window.location.reload();");
+          }
+        }
+      });
+    }
     if !prewarm_errs.is_empty() {
       return Err(prewarm_errs.join("；"));
     }
