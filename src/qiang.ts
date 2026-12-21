@@ -87,10 +87,11 @@ function topActions(): string {
 
 /* 顶栏第二行：tab + 分屏/智能切号。原生窗口从顶栏下方铺，这里永远可点 */
 function topControls(): string {
-  const seg = `<div class="seg">
+  const isOverview = state.tab === "overview";
+  const split = isOverview ? `<div class="seg">
     ${[1, 2, 4].map(n => `<button data-cols="${n}" class="${state.cols === n ? "active" : ""}">${n}分屏</button>`).join("")}
-  </div>`;
-  const pager = state.tab === "overview" ? `<div class="seg">
+  </div>` : "";
+  const pager = isOverview ? `<div class="seg">
     <button id="prev-page" class="btn ghost" style="border:0;border-radius:0">‹ 上一组</button>
     <span class="page-label">${state.tilePage + 1}/${tilePageCount()}</span>
     <button id="next-page" class="btn ghost" style="border:0;border-radius:0">下一组 ›</button>
@@ -98,7 +99,7 @@ function topControls(): string {
   return `${tabsHtml()}
     <div class="tool-right">
       ${pager}
-      ${seg}
+      ${split}
       <button class="btn ghost" id="dl-dir-btn" title="设置视频/图片保存位置">保存位置</button>
       <button class="btn ghost" id="open-dir-btn" title="打开视频/图片保存目录">打开目录</button>
       <button class="btn purple" id="smart-btn">⚡ 智能切号（额度最高）</button>
