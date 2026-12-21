@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>QiangAI 原生号池 v0.9.11</title>
+    <title>QiangAI 原生号池 v0.9.12</title>
     <style>
       :root {
         color-scheme: light;
@@ -131,6 +131,16 @@
       .avatar { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 50%; background: linear-gradient(135deg,#2563eb,#7c3aed); color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 700; }
       .acct-name { font-size: 13px; font-weight: 600; }
       .acct-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+      .quota-bars { display: flex; gap: 8px; margin-top: 6px; }
+      .quota-cell { flex: 1; min-width: 0; display: grid; grid-template-columns: 28px 1fr 30px; align-items: center; gap: 4px; }
+      .quota-label { font-size: 10px; color: var(--muted); }
+      .quota-cell b { font-size: 10px; color: var(--text); text-align: right; }
+      .quota-bar { height: 5px; border-radius: 4px; background: #e5e7eb; overflow: hidden; }
+      .quota-bar i { display: block; height: 100%; background: #3b82f6; border-radius: 4px; }
+      .quota-bar.extra i { background: #8b5cf6; }
+      .quota-sub { font-size: 10px; color: var(--muted); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .acct-note { font-size: 11px; color: var(--muted); margin-top: 4px; display: flex; align-items: center; gap: 6px; }
+      .acct-note button { border: 0; background: transparent; color: var(--accent); font-size: 11px; padding: 0; cursor: pointer; }
       .field { margin-bottom: 14px; }
       .field label { display: block; font-size: 13px; margin-bottom: 7px; color: var(--muted); }
       .field input, .field select {
