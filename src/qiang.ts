@@ -50,6 +50,7 @@ const state = {
   bundleSelected: {} as Record<string, boolean>,
   maximizedId: "",
   focusId: "",
+  noteEdit: null as null | { id: string; value: string },
 };
 
 let workbenchKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
@@ -307,14 +308,17 @@ function enrichWindow(w: Win): Win {
   const note = String(detail.note || w.note || "");
   return { ...w, alias, ip, exitLine, exitIp, exitLabel, email, note, quota, label: alias, name: alias };
 }
+function quotaUsedPercent(q: any): number {
+  if (typeof q === "number") return Math.max(0, Math.min(100, q));
+  if (!q || typeof q !== "object") return 0;
+  const used = pct(q.planUsedPercent ?? q.usedPercent ??
+    (q.remainPercent !== undefined ? 100 - Number(q.remainPercent) : null) ?? 0);
+  return used ?? 0;
+}
+/* 智能切号：额度最高 = 免费额度已用百分比最低 */
 function sortByQuota(wins: Win[]): Win[] {
-  const score = (w: Win) => {
-    const q: any = w.quota;
-    if (typeof q === "number") return q;
-    if (q && typeof q === "object") return Number(q.remaining ?? q.left ?? q.used ?? 0);
-    return 0;
-  };
-  return [...wins].sort((a, b) => score(b) - score(a));
+  const score = (w: Win) => 100 - quotaUsedPercent(w.quota);
+  return [...wins].sort((a, b) => score(b) - score(a) || accountNo(a) - accountNo(b));
 }
 
 function tabsHtml(): string {
@@ -341,7 +345,7 @@ function sideListHtml(): string {
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
       <div class="avatar">${esc(accountBadge(w))}</div>
       <div class="acct-main">
-        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.email || w.alias || w.label || w.name || "无邮箱")}</div>
+        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.email || "未登录 · 点此上号")}</div>
         ${quotaBarsHtml(w.quota)}
         <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button>${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
@@ -372,7 +376,10 @@ function bundlePickerHtml(): string {
   return `<div class="modal-mask" id="bundle-mask">
     <div class="modal-box">
       <div class="modal-head"><b>选择要下载的原生号</b><button type="button" id="bundle-close">×</button></div>
-      <div class="hint">只下载勾选的号；号包内包含该号登录态、代理和指纹环境。</div>
+      <div class="hint" style="background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;padding:8px 10px;border-radius:8px;line-height:1.6">
+        <b>原生号包用途：</b>把勾选号的登录态、代理、指纹环境导出成 .maam 文件，用于<b>换电脑或重装客户端时导入恢复</b>。
+        <br>如果只是本机日常操作这些号，<b>不需要下载</b>，直接在账号池点号即可。
+      </div>
       <div class="bundle-tools">
         <button type="button" class="btn ghost small" id="bundle-all">全选</button>
         <button type="button" class="btn ghost small" id="bundle-none">清空</button>
@@ -385,6 +392,7 @@ function bundlePickerHtml(): string {
 }
 
 function renderWorkbench(): void {
+  const prevSideScroll = document.querySelector<HTMLElement>(".side-list")?.scrollTop ?? 0;
   clampTilePage();
   const wins = sortByAccountNo(state.windows);
   // 只有「账号池」tab 显示左侧账号池；多屏/添加/分配都铺满
@@ -406,8 +414,19 @@ function renderWorkbench(): void {
       </div>
     </div>` : ""}
     ${state.bundleOpen ? bundlePickerHtml() : ""}
+    ${state.noteEdit ? `<div class="modal-mask" id="note-mask">
+      <div class="modal-box" style="width:min(420px,92vw)">
+        <div class="modal-head"><b>编辑备注</b><button type="button" id="note-cancel">×</button></div>
+        <div class="field"><label>备注（只保存在本机）</label>
+          <input id="note-input" maxlength="100" value="${esc(state.noteEdit.value)}" placeholder="给这个号写备注" />
+        </div>
+        <div class="bundle-foot"><button type="button" class="btn" id="note-save">保存备注</button></div>
+      </div>
+    </div>` : ""}
   </div>`;
   bindWorkbench();
+  const sideList = document.querySelector<HTMLElement>(".side-list");
+  if (sideList) sideList.scrollTop = prevSideScroll;
 }
 
 /* 平铺坐标必须与 Rust qiang_tile 完全一致，否则标签会压到原生窗口上 */
@@ -482,7 +501,7 @@ const DEFAULT_PROXY_OPTIONS = [
 
 function renderAdd(): string {
   return `<div class="panel"><h3>添加新账号</h3>
-    <p class="hint">选好出口 IP 后，登录与该号后续使用都走同一条线路；创建后服务器立即弹出 Muse 登录页，客户端同步后直接打开该号原生画面。</p>
+    <p class="hint">选好出口 IP 后，登录与该号后续使用都走同一条线路。<b>邮箱可不填</b>：创建后直接在原生画面打开 Muse 登录页，你手动输入账号密码即可。</p>
     <form id="add-form">
       <div class="form-grid">
         <div class="field"><label>备注 / 号名</label><input id="new-name" required placeholder="如 号11" /></div>
@@ -518,13 +537,12 @@ function bindSidebarItems(): void {
     el.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const id = el.dataset.note || "";
+      // 先收起原生画面，否则弹窗会被原生 WebView 盖住；用自定义弹窗避免 prompt 阻塞卡死
+      void invoke("qiang_back").catch(() => undefined);
       const current = state.notes[id] || state.windows.find(w => w.id === id)?.note || "";
-      const next = window.prompt("给这个号写备注（只保存在本机）", current);
-      if (next === null) return;
-      const value = next.trim().slice(0, 100);
-      if (value) state.notes[id] = value; else delete state.notes[id];
-      localStorage.setItem("qiang_notes", JSON.stringify(state.notes));
+      state.noteEdit = { id, value: current };
       renderWorkbench();
+      document.querySelector<HTMLInputElement>("#note-input")?.focus();
     });
   });
 }
@@ -574,10 +592,13 @@ async function bindWorkbench(): Promise<void> {
   window.addEventListener("keydown", workbenchKeydownHandler);
   document.querySelector("#refresh-btn")?.addEventListener("click", () => void syncAccounts());
   document.querySelector("#dl-bundle")?.addEventListener("click", () => {
-    if (!state.windows.length) return toast("没有可下载的号");
-    state.bundleSelected = Object.fromEntries(sortByAccountNo(state.windows).map(w => [w.id, true]));
-    state.bundleOpen = true;
-    renderWorkbench();
+    void (async () => {
+      if (!state.windows.length) return toast("没有可下载的号");
+      try { await invoke("qiang_back"); } catch { /* ignore */ }
+      state.bundleSelected = Object.fromEntries(sortByAccountNo(state.windows).map(w => [w.id, true]));
+      state.bundleOpen = true;
+      renderWorkbench();
+    })();
   });
   document.querySelector("#bundle-close")?.addEventListener("click", () => { state.bundleOpen = false; renderWorkbench(); });
   document.querySelector("#bundle-mask")?.addEventListener("click", (ev) => {
@@ -645,6 +666,7 @@ async function bindWorkbench(): Promise<void> {
     el.addEventListener("click", () => {
       state.cols = Number(el.dataset.cols) as 1 | 2 | 4;
       state.tilePage = 0;
+      state.maximizedId = "";
       renderWorkbench();
       // 切分屏立即重新平铺（总览下），2/4 分屏会铺不同数量的原生窗口
       if (state.tab === "overview") void applyTile();
@@ -653,21 +675,23 @@ async function bindWorkbench(): Promise<void> {
   document.querySelector("#smart-btn")?.addEventListener("click", () => {
     const top = sortByQuota(state.windows)[0];
     if (!top) return toast("没有可用号");
+    state.maximizedId = "";
     state.focusId = top.id;
     const label = top.alias || top.label || top.name;
-    toast(`额度最高：${label}（已高亮）`);
     if (state.tab === "overview") {
-      // 多屏工作室：定位到该号所在页并高亮该格
+      // 多屏工作室：定位到该号所在页、重铺并高亮该格
       const idx = sortByAccountNo(state.windows).findIndex(w => w.id === top.id);
       state.tilePage = Math.max(0, Math.floor(idx / state.cols));
-      renderWorkbench();
+      toast(`额度最高：${label}（已翻到该号并高亮）`);
       void applyTile();
     } else if (state.tab === "pool") {
       // 账号池：直接打开该号原生窗口（不跳板块）
+      toast(`额度最高：${label}（正在打开）`);
       void openNative(top.id);
     } else {
       state.tab = "pool";
       renderWorkbench();
+      toast(`额度最高：${label}（正在打开）`);
       void openNative(top.id);
     }
   });
@@ -681,6 +705,20 @@ async function bindWorkbench(): Promise<void> {
     const list = document.querySelector<HTMLElement>(".side-list");
     if (list) list.innerHTML = sideListHtml();
     bindSidebarItems();
+  });
+  document.querySelector("#note-cancel")?.addEventListener("click", () => { state.noteEdit = null; renderWorkbench(); });
+  document.querySelector("#note-mask")?.addEventListener("click", (ev) => {
+    if ((ev.target as HTMLElement | null)?.id === "note-mask") { state.noteEdit = null; renderWorkbench(); }
+  });
+  document.querySelector("#note-save")?.addEventListener("click", () => {
+    const ne = state.noteEdit;
+    if (!ne) return;
+    const value = (document.querySelector<HTMLInputElement>("#note-input")?.value || "").trim().slice(0, 100);
+    if (value) state.notes[ne.id] = value; else delete state.notes[ne.id];
+    localStorage.setItem("qiang_notes", JSON.stringify(state.notes));
+    state.noteEdit = null;
+    renderWorkbench();
+    toast("备注已保存");
   });
   document.querySelector("#add-account-btn")?.addEventListener("click", () => {
     void (async () => {
@@ -841,7 +879,9 @@ async function openNative(id: string): Promise<void> {
   state.focusId = id;
   state.tiled = false;
   renderWorkbench();
-  toast("正在打开该号原生画面…");
+  const acc = state.accounts.find(a => a.uuid === uuid);
+  if (acc && acc.authState === "logged_out") toast("这是新号，请在原生画面手动输入邮箱密码登录");
+  else toast("正在打开该号原生画面…");
   void (async () => {
     try {
       await invoke("qiang_back");
@@ -884,6 +924,7 @@ async function cycleTile(delta: number): Promise<void> {
 
 async function applyTile(): Promise<void> {
   clampTilePage();
+  state.maximizedId = "";
   const ordered = sortByAccountNo(state.windows);
   const start = state.tilePage * state.cols;
   const wins = ordered.slice(start, start + state.cols);
@@ -1054,17 +1095,20 @@ async function syncAccounts(openId = ""): Promise<void> {
     await refreshWindows();
     toast(`已同步 ${state.assigned.length} 个分配号`);
     if (openId) {
-      for (let i = 0; i < 12; i++) {
+      // 轻量等待本地 profile 就绪：只重取窗口列表，不再反复导入整个号包（避免卡死）
+      let opened = false;
+      for (let i = 0; i < 5; i++) {
         const win = state.windows.find(w => w.id === openId);
         if (win && localUuidFor(win.id)) {
           await openNative(win.id);
-          return;
+          opened = true;
+          break;
         }
-        await new Promise<void>(r => setTimeout(r, 1000));
-        await importLocalAccountBundle();
+        await new Promise<void>(r => setTimeout(r, 600));
+        if (i === 2) { try { await importLocalAccountBundle(); } catch {} }
         await refreshWindows();
       }
-      toast("新号已创建，但原生画面还没就绪；请稍后在账号池点它");
+      if (!opened) toast("新号已创建，请在账号池点它打开原生登录页");
     }
   } catch (e) {
     state.error = String(e); state.busy = false;
