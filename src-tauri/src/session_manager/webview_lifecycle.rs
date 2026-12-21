@@ -1579,6 +1579,62 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
+  fn build_tile_badge_js(badge_info: &str) -> String {
+    // badge_info 是 JSON：{"n":"号N","ip":"x.x.x.x"}
+    // 注入到原生 WebView 内部顶部：这是页面自己的 DOM，绝不会被本窗口盖住。
+    // 刷新用纯 location.reload()，不依赖 capability。
+    // 只在顶层 https 页面挂载，避免 iframe 重复；用固定 id 去重；SPA 导航后定时补挂。
+    let info = badge_info.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+      r#"(function() {{
+  try {{
+    var INFO = JSON.parse("{info}");
+    var ID = "__maam_tile_badge__";
+    function isTop() {{
+      try {{ return window.self === window.top && window.parent === window && !window.frameElement; }}
+      catch (_) {{ return false; }}
+    }}
+    function mount() {{
+      try {{
+        if (!isTop()) return;
+        var proto = String((window.location && window.location.protocol) || '').toLowerCase();
+        if (proto !== 'http:' && proto !== 'https:') return;
+        if (document.getElementById(ID)) return;
+        if (!document.body) return;
+        var bar = document.createElement('div');
+        bar.id = ID;
+        bar.setAttribute('style',
+          'position:fixed;top:0;left:0;right:0;height:30px;z-index:2147483647;' +
+          'display:flex;align-items:center;gap:10px;padding:0 12px;box-sizing:border-box;' +
+          'background:rgba(17,24,39,.92);color:#e5e7eb;font:12px/1.4 -apple-system,Segoe UI,sans-serif;' +
+          'border-bottom:1px solid #374151;');
+        var name = document.createElement('b');
+        name.textContent = INFO.n || '号';
+        name.setAttribute('style','color:#fff;font-size:13px;flex-shrink:0;');
+        var ip = document.createElement('span');
+        ip.textContent = INFO.ip || '';
+        ip.setAttribute('style','opacity:.85;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;');
+        var btn = document.createElement('button');
+        btn.textContent = '⟳ 刷新';
+        btn.title = '重载此号原生画面';
+        btn.setAttribute('style',
+          'border:1px solid #4b5563;background:#374151;color:#fff;border-radius:6px;' +
+          'padding:2px 9px;font-size:11px;cursor:pointer;flex-shrink:0;');
+        btn.onclick = function(e) {{ e.stopPropagation(); e.preventDefault(); location.reload(); }};
+        bar.appendChild(name); bar.appendChild(ip); bar.appendChild(btn);
+        (document.body || document.documentElement).appendChild(bar);
+      }} catch (e) {{}}
+    }}
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+    else mount();
+    setInterval(mount, 1500);
+  }} catch (e) {{}}
+}})();"#,
+      info=info,
+    )
+  }
+
+  #[cfg(desktop)]
   #[allow(clippy::too_many_arguments)]
   pub(super) fn build_desktop_account_webview(
     self: &Arc<Self>,
@@ -1595,6 +1651,7 @@ impl SessionManager {
     alive_flag: Arc<AtomicBool>,
     load_gen: Arc<AtomicU64>,
     desktop_bridge_js: &str,
+    badge_info: &str,
   ) -> tauri::webview::WebviewBuilder<tauri::Wry> {
     let alive_nav = Arc::clone(&alive_flag);
     let mgr_for_nav = Arc::clone(self);
@@ -1696,7 +1753,8 @@ impl SessionManager {
     .initialization_script(crate::site_adapters::NET_HOOK_INIT_JS)
     .initialization_script(PROTOCOL_CAPTURE_INIT_JS)
     .initialization_script(desktop_bridge_js.to_string())
-    .initialization_script(external_links_script);
+    .initialization_script(external_links_script)
+    .initialization_script(Self::build_tile_badge_js(badge_info));
 
     if key_for_load.provider_id.is_hark() {
       builder = builder
@@ -2199,6 +2257,12 @@ impl SessionManager {
           bridge_js,
         )
     };
+    let badge_info = {
+      let ip = proxy_url.as_ref()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| "本地出口".to_string());
+      serde_json::json!({ "n": account.alias.clone(), "ip": ip }).to_string()
+    };
     let build = || self.build_desktop_account_webview(
         app,
         key.clone(),
@@ -2213,6 +2277,7 @@ impl SessionManager {
         Arc::clone(alive_flag),
         Arc::clone(load_gen),
         &desktop_bridge_js,
+        &badge_info,
     );
     #[cfg(windows)]
     let webview = platform::create_windows_account_webview(
