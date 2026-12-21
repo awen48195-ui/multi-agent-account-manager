@@ -251,7 +251,7 @@ async fn qiang_tile(
   let ox = offset_x.unwrap_or(356.0_f64);
   let oy = 104.0_f64;
   let gap = 10.0_f64;
-  let label_h = 30.0_f64;
+  let label_h = 36.0_f64;
   let (aw, ah) = ((ww - ox - 24.0).max(320.0), (wh - oy - 24.0).max(240.0));
   let cols = cols.clamp(1, 2);
   let rows = ((uuids.len() + cols - 1) / cols).max(1);
