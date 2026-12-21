@@ -537,6 +537,10 @@ Function .onInit
 
   !insertmacro SetContext
 
+  ; 强制结束正在运行的旧版主程序，避免文件占用导致直接安装不覆盖
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name ${MAINBINARYNAME} -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"'
+  Sleep 600
+
   ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
     ; Set default install location
     !if "${INSTALLMODE}" == "perMachine"
@@ -694,6 +698,10 @@ Section Install
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
+
+  ; 再次强杀旧进程，确保覆盖写入新 exe
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name ${MAINBINARYNAME} -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"'
+  Sleep 600
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
