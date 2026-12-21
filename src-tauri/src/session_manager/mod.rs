@@ -40,6 +40,10 @@ use url::Url;
 use uuid::Uuid;
 
 pub const APP_TITLE: &str = "QiangAI 原生号池";
+// QiangAI 原生号池：标题栏固定带版本号，避免误开旧程序；叠号器其它标题逻辑保持不变。
+pub fn app_title_versioned() -> String {
+  format!("{} v{}", APP_TITLE, env!("CARGO_PKG_VERSION"))
+}
 const MAX_GROUP_MEMBERS: usize = 30;
 const BROWSER_LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 const REVIEW_INLINE_CHAR_LIMIT: usize = 1200;
@@ -3077,9 +3081,18 @@ impl SessionManager {
       });
     }
 
+    // QiangAI 原生号池：启动时不自动恢复上次活跃号到前台，登录后停在账号池，由用户点号才开原生窗口。
+    // 旧叠号器（其它 identifier）保持原样。
+    let is_qiang_native_pool = app
+      .config()
+      .identifier
+      .eq_ignore_ascii_case("com.qiangai.nativepool");
+
     let candidate = {
       let mut locked = self.inner.lock().await;
-      if !locked.conflicts.is_empty() || locked.notice.is_some() {
+      if is_qiang_native_pool {
+        None
+      } else if !locked.conflicts.is_empty() || locked.notice.is_some() {
         None
       } else if let Some(key) = locked.store.last_committed.clone() {
         let in_cleanup = locked.store.pending_cleanup.contains(&key);
@@ -3587,7 +3600,7 @@ impl SessionManager {
     #[cfg(desktop)]
     {
       if let Some(main_win) = app.get_window("main") {
-        let _ = main_win.set_title(APP_TITLE);
+        let _ = main_win.set_title(&app_title_versioned());
       }
       Self::apply_desktop_layout_locked(app, locked);
     }
