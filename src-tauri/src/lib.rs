@@ -3980,8 +3980,10 @@ pub fn run() {
         });
         SessionManager::register_desktop_stop_shortcut(app.handle());
 
+        // 标题栏直接带版本号，一眼分辨新旧版本（避免误开旧程序）
+        let main_window_title = format!("{} v{}", APP_TITLE, env!("CARGO_PKG_VERSION"));
         let main_window_builder = tauri::window::WindowBuilder::new(app, "main")
-          .title(APP_TITLE)
+          .title(main_window_title)
           .inner_size(1240.0, 800.0)
           .min_inner_size(760.0, 520.0);
         #[cfg(target_os = "macos")]
