@@ -88,6 +88,7 @@ function topActions(): string {
   return `<button class="btn ghost" id="back-btn">← 返回账号池</button>
     <button class="btn ghost" id="refresh-btn">刷新</button>
     <button class="btn ghost" id="dl-bundle">下载原生号包</button>
+    <button class="btn ghost" id="import-bundle" title="从 .maam 号包导入恢复登录态">导入原生号包</button>
     <button class="btn ghost" id="logout-btn">退出</button>
     <button class="btn ghost" id="help-btn">使用说明</button>`;
 }
@@ -625,6 +626,7 @@ async function bindWorkbench(): Promise<void> {
     renderWorkbench();
     void downloadBundle(ids);
   });
+  document.querySelector("#import-bundle")?.addEventListener("click", () => void importBundle());
   document.querySelector("#dl-dir-btn")?.addEventListener("click", () => void chooseDownloadDir());
   document.querySelector("#open-dir-btn")?.addEventListener("click", () => void openDownloadDir());
   document.querySelectorAll<HTMLElement>("[data-reload-tile]").forEach(el => {
@@ -721,14 +723,13 @@ async function bindWorkbench(): Promise<void> {
     toast("备注已保存");
   });
   document.querySelector("#add-account-btn")?.addEventListener("click", () => {
-    void (async () => {
-      try { await invoke("qiang_back"); } catch { /* ignore */ }
-      state.activeId = "";
-      state.tiled = false;
-      state.maximizedId = "";
-      state.addOpen = true;
-      renderWorkbench();
-    })();
+    // 学叠号器：先立刻渲染弹窗，原生画面收起放到后台，绝不阻塞点击
+    state.activeId = "";
+    state.tiled = false;
+    state.maximizedId = "";
+    state.addOpen = true;
+    renderWorkbench();
+    void invoke("qiang_back").catch(() => undefined);
   });
   document.querySelector("#add-close")?.addEventListener("click", () => {
     state.addOpen = false;
@@ -807,6 +808,20 @@ async function downloadBundle(ids: string[]): Promise<void> {
   }
 }
 
+/* 导入原生号包：从本地 .maam 文件恢复登录态/代理/指纹。
+   先收起原生画面，避免文件选择框被盖住；导入成功后重新同步本地 profile。 */
+async function importBundle(): Promise<void> {
+  try { await invoke("qiang_back"); } catch { /* ignore */ }
+  try {
+    const result = await invoke<{ imported: number }>("qiang_import_bundle", { passphrase: state.passphrase });
+    if (!result || !result.imported) return toast("已取消导入");
+    toast(`已导入 ${result.imported} 个号，正在同步本地画面…`);
+    await syncAccounts();
+  } catch (e) {
+    toast(`导入失败：${String(e)}`);
+  }
+}
+
 /* 视频/图片保存位置：用户自选目录，之后生成的媒体都存这里 */
 async function chooseDownloadDir(): Promise<void> {
   try {
@@ -882,9 +897,14 @@ async function openNative(id: string): Promise<void> {
   const acc = state.accounts.find(a => a.uuid === uuid);
   if (acc && acc.authState === "logged_out") toast("这是新号，请在原生画面手动输入邮箱密码登录");
   else toast("正在打开该号原生画面…");
+  // 学叠号器「点哪个出哪个」：先收起平铺/旧窗口（不等待），紧接着发起切号。
+  // 后端 switch_account 对已预热窗口是 InstantWarm 秒切；两个调用并行发出，
+  // 不再串行 await qiang_back 等所有 WebView 关闭后才开始切号。
   void (async () => {
     try {
-      await invoke("qiang_back");
+      await Promise.all([
+        invoke("qiang_back").catch(() => undefined),
+      ]);
       if (seq !== nativeOpenSeq) return;
       await invoke("switch_account", { providerId: "muse", uuid });
       if (seq !== nativeOpenSeq) return;
