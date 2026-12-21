@@ -45,6 +45,7 @@ const state = {
   notes: JSON.parse(localStorage.getItem("qiang_notes") || "{}") as Record<string, string>,
   search: "",
   addOpen: false,
+  addBusy: false,
   maximizedId: "",
   focusId: "",
 };
@@ -243,15 +244,33 @@ function quotaBarsHtml(q: any): string {
 
 /* 账号池按「号1、号2、号3…」自然数字顺序排列 */
 function accountNo(w: Win): number {
-  const s = String(w.alias || w.label || w.name || w.id || "");
-  const m = s.match(/(\d+)/);
+  const s = String(w.alias || w.label || w.name || "");
+  const m = s.match(/号(\d+)/);
   return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+}
+function accountBadge(w: Win): string {
+  const s = String(w.alias || w.label || w.name || "").trim();
+  return s.match(/号\d+/)?.[0] || s.slice(0, 4) || "号";
 }
 function accountName(w: Win): string {
   return String(w.alias || w.label || w.name || w.id || "");
 }
 function sortByAccountNo(wins: Win[]): Win[] {
   return [...wins].sort((a, b) => accountNo(a) - accountNo(b) || accountName(a).localeCompare(accountName(b), "zh-CN"));
+}
+/* 重复号名按号池顺序顺延：号11 重复时第二个显示为 号12，不出现原始 ID */
+function normalizeDisplayLabels(wins: Win[]): Win[] {
+  const used = new Set<string>();
+  return wins.map((w, i) => {
+    const raw = String(w.alias || w.label || w.name || "").trim();
+    let label = /^号\d+$/.test(raw) ? raw : (raw || `号${i + 1}`);
+    if (used.has(label)) {
+      let n = Number.isFinite(accountNo(w)) ? accountNo(w) : i + 1;
+      do { n += 1; label = `号${n}`; } while (used.has(label));
+    }
+    used.add(label);
+    return { ...w, alias: label, label, name: label };
+  });
 }
 
 /* 从本地号包补全窗口信息：编号(alias)、出口IP、邮箱、额度。
@@ -262,7 +281,7 @@ function enrichWindow(w: Win): Win {
   const assigned = state.assigned.find((a) => a.id === w.id);
   const detail = state.bundleDetail.get(String(w.id)) || {};
   // 编号：优先号包 alias（号1/号2…），其次 bundle note/name，最后窗口名
-  const alias = acc?.alias || detail.note || detail.name || (assigned as any)?.name || w.label || w.name || w.id;
+  const alias = acc?.alias || detail.name || (assigned as any)?.name || w.label || w.name || w.id;
   // 出口：服务端已按上号时选的线路返回 exitIp/exitLabel，优先展示真实出口；
   // 老号包没有这些字段时，才退回解析代理地址（那是中继入口，不是真实出口）。
   const exitLine = String(detail.exitLine || w.exitLine || "");
@@ -318,11 +337,11 @@ function sideListHtml(): string {
   });
   const items = list.map((w) => `
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
-      <div class="avatar">${esc((w.alias || w.label || w.name || "号").slice(0, 2))}</div>
+      <div class="avatar">${esc(accountBadge(w))}</div>
       <div class="acct-main">
         <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.email || w.alias || w.label || w.name || "无邮箱")}</div>
         ${quotaBarsHtml(w.quota)}
-        <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button></div>
+        <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button>${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
       </div>
     </div>`).join("");
@@ -345,7 +364,6 @@ function renderWorkbench(): void {
   const showSidebar = state.tab === "pool";
   app.innerHTML = `<div class="shell">
     ${topbar(topActions(), topControls())}
-    ${activeLabelHtml(wins)}
     <div class="body ${showSidebar ? "" : "no-sidebar"}">
       ${showSidebar ? sidebarHtml() : ""}
       <div class="main ${state.tab === "overview" && state.tiled ? "tiled" : ""}">
@@ -402,15 +420,14 @@ function renderOverview(wins: Win[]): string {
         return tileRects(visible.length, state.maximizedId ? 1 : undefined).map((rect, i) => {
           const w = visible[i];
           const uuid = localUuidFor(w.id);
-          const no = state.maximizedId ? (wins.indexOf(w) + 1) : (start + i + 1);
-          const title = w.alias || w.label || w.name || `号${no}`;
+          const title = w.alias || w.label || w.name || `号${i + 1}`;
           const mail = w.email || "";
           const ip = w.exitIp || w.ip || "";
           const maxBtn = state.maximizedId
             ? `<button type="button" data-restore-tile title="还原多屏">⤡ 还原</button>`
             : `<button type="button" data-maximize-tile="${esc(uuid)}" title="最大化此格">⛶ 最大化</button>`;
           return `<div class="tile-label ${state.focusId === w.id ? "focused" : ""}" style="left:${rect.x}px;top:${rect.labelTop}px;width:${rect.w}px">
-            <b data-focus-tile="${esc(w.id)}" title="聚焦此号">号${no}</b>
+            <b data-focus-tile="${esc(w.id)}" title="聚焦此号">${esc(title)}</b>
             <span class="tile-mail">${esc(mail || title)}</span>
             <span class="tile-ip">${esc(ip || "本地出口")}</span>
             <button type="button" data-reload-tile="${esc(uuid)}" title="重载此格">⟳ 刷新</button>
@@ -421,21 +438,6 @@ function renderOverview(wins: Win[]): string {
     : "";
   // 原生 WebView 直接铺在顶栏下方；标签只放在原生窗口上方的空隙里，不会被盖住。
   return `<div class="toolbar">${exit}</div>${labels}`;
-}
-
-/* 账号池 tab 下单号原生窗口的标题栏：号几 + 邮箱 + 出口 + 刷新，固定在原生窗口上方 */
-function activeLabelHtml(wins: Win[]): string {
-  if (state.tab !== "pool" || !state.activeId) return "";
-  const w = wins.find(x => x.id === state.activeId);
-  if (!w) return "";
-  const uuid = localUuidFor(w.id);
-  const no = wins.indexOf(w) + 1;
-  return `<div class="tile-label single-label" style="left:356px;right:24px;top:96px">
-    <b>号${no}</b>
-    <span class="tile-mail">${esc(w.email || w.alias || w.label || w.name)}</span>
-    <span class="tile-ip">${esc(w.exitIp || w.ip || "")}</span>
-    <button type="button" data-reload-tile="${esc(uuid)}" title="重载此号原生画面">⟳ 刷新</button>
-  </div>`;
 }
 
 /* 账号池在左侧常驻；右侧不再重复渲染账号列表（用户要求只保留左侧板块）。 */
@@ -456,13 +458,13 @@ function renderAdd(): string {
     <form id="add-form">
       <div class="form-grid">
         <div class="field"><label>备注 / 号名</label><input id="new-name" required placeholder="如 号11" /></div>
-        <div class="field"><label>登录邮箱（可选）</label><input id="new-email" type="email" placeholder="name@example.com" /></div>
+        <div class="field"><label>登录邮箱（可不填，稍后在原生画面手动输入）</label><input id="new-email" type="email" placeholder="name@example.com" /></div>
       </div>
       <div class="field"><label>出口 IP</label>
         <select id="new-ip">${DEFAULT_PROXY_OPTIONS.map((o, i) =>
           `<option value="${esc(o.value)}" ${i === 0 ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>
       </div>
-      <button class="btn" type="submit">创建并弹出登录</button>
+      <button class="btn" type="submit" ${state.addBusy ? "disabled" : ""}>${state.addBusy ? "创建中…" : "创建并弹出登录"}</button>
     </form>
   </div>`;
 }
@@ -477,6 +479,12 @@ function renderAssign(): string {
 function bindSidebarItems(): void {
   document.querySelectorAll<HTMLElement>("[data-native]").forEach(el => {
     el.addEventListener("click", (ev) => { ev.stopPropagation(); void openNative(el.dataset.native!); });
+  });
+  document.querySelectorAll<HTMLElement>("[data-delete]").forEach(el => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      void deleteAccount(el.dataset.delete || "");
+    });
   });
   document.querySelectorAll<HTMLElement>("[data-note]").forEach(el => {
     el.addEventListener("click", (ev) => {
@@ -645,19 +653,28 @@ async function bindWorkbench(): Promise<void> {
   const addForm = document.querySelector<HTMLFormElement>("#add-form");
   addForm?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (state.addBusy) return;
     const name = (document.querySelector<HTMLInputElement>("#new-name")?.value || "").trim();
     const email = (document.querySelector<HTMLInputElement>("#new-email")?.value || "").trim();
     const ip = (document.querySelector<HTMLSelectElement>("#new-ip")?.value || "ip1").trim();
     if (!name) return;
+    const submit = addForm.querySelector<HTMLButtonElement>("button[type=submit]");
+    if (submit) { submit.disabled = true; submit.textContent = "创建中…"; }
+    state.addBusy = true;
     try {
       const created = await api("/api/muse/hub-create", "POST", { name, email, ip });
       const newId = String(created.id || "");
+      const actualName = String(created.name || name);
+      state.addBusy = false;
       state.addOpen = false;
       renderWorkbench();
-      toast("已创建并在服务器打开登录，正在同步原生画面…");
-      addForm.reset();
+      toast(`已创建 ${actualName}，正在打开原生登录页…`);
       await syncAccounts(newId);
-    } catch (e) { toast(`创建失败：${String(e)}`); }
+    } catch (e) {
+      state.addBusy = false;
+      if (submit) { submit.disabled = false; submit.textContent = "创建并弹出登录"; }
+      toast(`创建失败：${String(e)}`);
+    }
   });
 }
 
@@ -676,7 +693,7 @@ async function loadImage(id: string): Promise<void> {
 async function refreshWindows(): Promise<void> {
   try {
     const data = await api("/api/muse/desktop-windows");
-    state.windows = (data.windows || []).map(enrichWindow);
+    state.windows = normalizeDisplayLabels((data.windows || []).map(enrichWindow));
     state.connected = Boolean(data.connected);
     // 刷新会重建原生窗口，先清掉平铺状态再重铺
     state.tiled = false; state.activeId = "";
@@ -840,20 +857,17 @@ async function loadAssign(): Promise<void> {
   try {
     const data = await api("/api/muse/desktop-assignments");
     const list: any[] = data.users || [];
-    const allWins: any[] = data.pool || [];
+    const pool: any[] = data.pool || [];
     const rows: any[] = data.assignments || [];
-    // profile_id -> user_id
     const ownerOf = new Map<string, string>(rows.map(r => [String(r.profile_id), String(r.user_id)]));
     const nameOf = (uid: string) => {
       const u = list.find(x => String(x.id) === uid);
       return u ? `${u.name} (${u.username})` : uid;
     };
     const winName = (pid: string) => {
-      const w = allWins.find(x => String(x.id) === pid);
-      return w ? (w.note || w.name || pid) : pid;
+      const w = pool.find(x => String(x.id) === pid);
+      return w ? (w.name || w.id) : pid;
     };
-
-    // 成员分配概览：谁配了哪些号、谁没配、各配了几个
     const overview = list.map((u: any) => {
       const uid = String(u.id);
       const mine = rows.filter(r => String(r.user_id) === uid);
@@ -866,19 +880,16 @@ async function loadAssign(): Promise<void> {
         ${mine.length ? `<button class="btn ghost small" data-clear="${esc(uid)}">清空该成员分配</button>` : ""}
       </div>`;
     }).join("");
-
-    // 未分配的号（池子里没被任何成员占用的）
-    const freeWins = allWins.filter(w => !ownerOf.has(String(w.id)));
+    const freeWins = pool.filter(w => !ownerOf.has(String(w.id)));
     const freeHtml = freeWins.length
-      ? freeWins.map(w => `<span class="tag">${esc(w.note || w.name || w.id)}</span>`).join("")
+      ? freeWins.map(w => `<span class="tag">${esc(w.name || w.id)}</span>`).join("")
       : `<span class="muted">全部号都已分配</span>`;
-
     area.innerHTML = `
       <div class="panel"><h4>分配概览</h4>
-        <div class="hint">点号后面的 × 取消该号 · 点"清空"取消该成员全部分配 · 一号一人不重叠</div>
+        <div class="hint">号池共 ${pool.length} 个号，只显示序列号。点号后的 × 取消分配 · 点「清空」取消该成员全部分配 · 一号一人不重叠</div>
         ${overview || `<div class="hint">暂无成员</div>`}
       </div>
-      <div class="panel" style="margin-top:12px"><h4>未分配的号</h4>
+      <div class="panel" style="margin-top:12px"><h4>未分配的号（${freeWins.length}）</h4>
         <div class="assign-badges">${freeHtml}</div>
       </div>
       <div class="panel" style="margin-top:12px"><h4>更改 / 新增分配</h4>
@@ -886,15 +897,14 @@ async function loadAssign(): Promise<void> {
           ${list.map((u: any) => `<option value="${esc(u.id)}">${esc(u.name)} (${esc(u.username)})</option>`).join("")}
         </select></div>
         <div class="field"><label>分配号（勾选，保存会覆盖该成员原有分配）</label>
-          <div>${allWins.map((w: any) => {
+          <div>${pool.map((w: any) => {
             const owner = ownerOf.get(String(w.id));
             const ownerTxt = owner ? ` · 当前: ${esc(nameOf(owner))}` : "";
-            return `<label style="display:block;padding:6px 0"><input type="checkbox" class="assign-win" value="${esc(w.id)}" /> ${esc(w.note || w.name || w.id)}${ownerTxt}</label>`;
+            return `<label style="display:block;padding:6px 0"><input type="checkbox" class="assign-win" value="${esc(w.id)}" /> ${esc(w.name || w.id)}${ownerTxt}</label>`;
           }).join("")}</div>
         </div>
         <button class="btn" id="assign-save">保存分配</button>
       </div>`;
-
     document.querySelector("#assign-save")?.addEventListener("click", async () => {
       const userId = (document.querySelector<HTMLSelectElement>("#assign-user")?.value || "");
       const ids = [...document.querySelectorAll<HTMLInputElement>(".assign-win:checked")].map(el => el.value);
@@ -905,7 +915,6 @@ async function loadAssign(): Promise<void> {
         void loadAssign();
       } catch (e) { toast(`保存失败：${String(e)}`); }
     });
-    // 取消单个号：从该成员现有分配里去掉这个号，再整体保存
     area.querySelectorAll<HTMLElement>("[data-unassign]").forEach(el => {
       el.addEventListener("click", async () => {
         const [uid, pid] = (el.dataset.unassign || "").split("|");
@@ -917,7 +926,6 @@ async function loadAssign(): Promise<void> {
         } catch (e) { toast(`取消失败：${String(e)}`); }
       });
     });
-    // 清空某成员全部分配
     area.querySelectorAll<HTMLElement>("[data-clear]").forEach(el => {
       el.addEventListener("click", async () => {
         const uid = el.dataset.clear || "";
@@ -932,6 +940,46 @@ async function loadAssign(): Promise<void> {
   } catch (e) { area.innerHTML = `<div class="error">加载失败：${esc(String(e))}</div>`; }
 }
 
+/* 删除号：同步删除上号器 profile、QiangAI 分配/绑定、本地登录环境 */
+async function deleteAccount(id: string): Promise<void> {
+  if (state.user?.role !== "admin") return toast("只有管理员可以删除账号");
+  const w = state.windows.find(x => x.id === id);
+  const label = w?.alias || w?.email || id;
+  if (!confirm(`确认删除 ${label}？将同步删除上号器里的号、浏览器环境和本地登录数据，不可恢复。`)) return;
+  const uuid = localUuidFor(id);
+  hideNativeViews();
+  try {
+    await api("/api/muse/hub-delete", "POST", { id });
+    if (uuid) {
+      try { await invoke("remove_account", { providerId: "muse", uuid }); } catch { /* 本地没有就算了 */ }
+    }
+    delete state.notes[id];
+    localStorage.setItem("qiang_notes", JSON.stringify(state.notes));
+    toast(`已删除 ${label}`);
+    await syncAccounts();
+  } catch (e) { toast(`删除失败：${String(e)}`); }
+}
+
+/* 重新导入服务器号包：创建/删除后本地 profile 必须跟着变，否则原生画面打不开 */
+async function importLocalAccountBundle(): Promise<void> {
+  if (!state.assigned.length) {
+    state.accounts = [];
+    state.bundleDetail = new Map();
+    return;
+  }
+  const bundle = await invoke<string>("qiang_fetch_bundle");
+  await invoke("import_sync_bundle", {
+    bundleJson: bundle, passphrase: state.passphrase,
+    includeProxy: true, includeFullConfig: false,
+  });
+  try {
+    const detail = await api("/api/muse/desktop-bundle");
+    state.bundleDetail = new Map((detail.accounts || []).map((a: any) => [String(a.id), a]));
+  } catch { state.bundleDetail = new Map(); }
+  const snapshot = await invoke<ManagerState>("get_manager_state");
+  state.accounts = snapshot.accounts || [];
+}
+
 async function syncAccounts(openId = ""): Promise<void> {
   state.busy = true; state.error = "";
   setLoginBusy(true, "同步中…");
@@ -939,38 +987,23 @@ async function syncAccounts(openId = ""): Promise<void> {
   try {
     const assigned = await invoke<AssignedResult>("qiang_fetch_accounts");
     state.assigned = assigned.accounts || [];
-    if (state.assigned.length) {
-      const bundle = await invoke<string>("qiang_fetch_bundle");
-      await invoke("import_sync_bundle", {
-        bundleJson: bundle, passphrase: state.passphrase,
-        includeProxy: true, includeFullConfig: false,
-      });
-    }
-    // 兜底：拉 JSON 版 bundle，拿 email/note/proxy/quota 补全展示（desktop-windows 字段不全）
-    try {
-      const detail = await api("/api/muse/desktop-bundle");
-      const list = detail.accounts || [];
-      state.bundleDetail = new Map(list.map((a: any) => [String(a.id), a]));
-    } catch { /* 接口不可用时忽略，不影响主流程 */ }
-    const snapshot = await invoke<ManagerState>("get_manager_state");
-    state.accounts = snapshot.accounts || [];
+    await importLocalAccountBundle();
     state.busy = false;
     setLoginBusy(false);
-    // 登录完成后默认进入账号池，并清掉任何残留原生窗口
     state.tab = "pool";
     state.tilePage = 0;
     hideNativeViews();
     await refreshWindows();
     toast(`已同步 ${state.assigned.length} 个分配号`);
-    // 新建号：等服务器分配/号包同步落地，然后直接打开该号原生画面
     if (openId) {
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 12; i++) {
         const win = state.windows.find(w => w.id === openId);
         if (win && localUuidFor(win.id)) {
           await openNative(win.id);
           return;
         }
-        await new Promise<void>(r => setTimeout(r, 1200));
+        await new Promise<void>(r => setTimeout(r, 1000));
+        await importLocalAccountBundle();
         await refreshWindows();
       }
       toast("新号已创建，但原生画面还没就绪；请稍后在账号池点它");
