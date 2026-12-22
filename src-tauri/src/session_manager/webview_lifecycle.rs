@@ -4765,19 +4765,19 @@ impl SessionManager {
       provider_id: ProviderId::muse(),
       uuid: uuid.clone(),
     };
-    let (proxy_url, allowed_hosts) = {
+    let allowed_hosts = {
       let locked = self.inner.lock().await;
-      let account = locked
+      if !locked
         .store
         .accounts
         .iter()
-        .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
-        .ok_or_else(|| "本地未找到该号".to_string())?;
-      let proxy = Self::resolve_account_effective_proxy(&locked.store, account)?;
-      let hosts = resolve_provider(&key.provider_id)
+        .any(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+      {
+        return Err("本地未找到该号".to_string());
+      }
+      resolve_provider(&key.provider_id)
         .map(|spec| spec.cookie_hosts())
-        .unwrap_or_default();
-      (proxy, hosts)
+        .unwrap_or_default()
     };
     let specs = self
       .read_windows_cookie_specs_for_hosts(app, &key, allowed_hosts)
@@ -4788,27 +4788,10 @@ impl SessionManager {
     if !has_sess {
       return Ok(serde_json::json!({ "authenticated": false }));
     }
-    let cookie_header = specs
-      .iter()
-      .filter(|c| {
-        let d = c.domain.trim_start_matches('.');
-        d == "muse.ai" || d.ends_with(".muse.ai")
-      })
-      .map(|c| format!("{}={}", c.name, c.value))
-      .collect::<Vec<_>>()
-      .join("; ");
-    let outcome =
-      crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await;
-    let (quota_text, quota_percent, quota_detail) = match outcome {
-      crate::protocol_client::ProtocolOutcome::Ok(st) => {
-        (st.quota_text, st.quota_percent, st.quota_detail)
-      }
-      _ => (None, None, None),
-    };
     let mut email: Option<String> = None;
-    let mut quota_text = quota_text;
-    let mut quota_percent = quota_percent;
-    let mut quota_detail = quota_detail;
+    let mut quota_text: Option<String> = None;
+    let mut quota_percent: Option<u8> = None;
+    let mut quota_detail: Option<QuotaDetail> = None;
     let webview_opt = {
       let locked = self.inner.lock().await;
       locked
