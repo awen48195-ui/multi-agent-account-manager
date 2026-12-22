@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-probe-account"
+description = "Enables the qiang_probe_account command without any pre-configured scope."
+commands.allow = ["qiang_probe_account"]
+
+[[permission]]
+identifier = "deny-qiang-probe-account"
+description = "Denies the qiang_probe_account command without any pre-configured scope."
+commands.deny = ["qiang_probe_account"]

@@ -15,6 +15,7 @@ type Win = {
   // 从本地号包补全的展示字段
   alias?: string; ip?: string; quotaFull?: string;
   exitLine?: string; exitIp?: string; exitLabel?: string;
+  authState?: string;
 };
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -312,7 +313,8 @@ function enrichWindow(w: Win): Win {
     quota = a.quotaDetail || a.quotaText || a.quotaPercent || null;
   }
   const note = String(detail.note || w.note || "");
-  return { ...w, alias, ip, exitLine, exitIp, exitLabel, email, note, quota, label: alias, name: alias };
+  const authState = String((acc as any)?.authState || "");
+  return { ...w, alias, ip, exitLine, exitIp, exitLabel, email, note, quota, authState, label: alias, name: alias };
 }
 function quotaUsedPercent(q: any): number {
   if (typeof q === "number") return Math.max(0, Math.min(100, q));
@@ -351,7 +353,7 @@ function sideListHtml(): string {
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
       <div class="avatar">${esc(accountBadge(w))}</div>
       <div class="acct-main">
-        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.email || "未登录 · 点此上号")}</div>
+        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.email || (w.authState === "authenticated" ? "已登录 · 邮箱同步中" : "未登录 · 点此上号"))}</div>
         ${quotaBarsHtml(w.quota)}
         <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button>${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
@@ -1119,6 +1121,103 @@ async function openNewAccountFast(newId: string, label: string): Promise<void> {
   await syncAccounts(newId);
 }
 
+/* 原生登录成功后自动识别：轮询尚未登录/缺邮箱的 Muse 号，
+   探测 WebView2 里的 hatch_sess Cookie → 取邮箱与额度 → 回传号池 → 原地刷新侧栏。 */
+const loginDone = new Set<string>();
+const loginInFlight = new Set<string>();
+const loginTries = new Map<string, number>();
+let loginWatchTimer: number | undefined;
+let loginPollBusy = false;
+
+async function refreshAccountInfoInPlace(): Promise<void> {
+  try {
+    const [detail, windows, snap] = await Promise.all([
+      api("/api/muse/desktop-bundle"),
+      api("/api/muse/desktop-windows"),
+      invoke<ManagerState>("get_manager_state"),
+    ]);
+    state.bundleDetail = new Map((detail.accounts || []).map((a: any) => [String(a.id), a]));
+    state.accounts = snap.accounts || [];
+    state.windows = normalizeDisplayLabels((windows.windows || []).map(enrichWindow));
+    state.connected = Boolean(windows.connected);
+    renderWorkbench();
+  } catch { /* 下次再刷新 */ }
+}
+
+async function pollMuseLoginOnce(): Promise<void> {
+  if (!state.user || loginPollBusy) return;
+  loginPollBusy = true;
+  try {
+    const candidates = state.accounts.filter((acc) => {
+      if (acc.providerId !== "muse" || !acc.uuid) return false;
+      if (loginDone.has(acc.uuid) || loginInFlight.has(acc.uuid)) return false;
+      if ((loginTries.get(acc.uuid) || 0) >= 45) return false;
+      const assigned = state.assigned.find((a) => a.uuid === acc.uuid);
+      const detail = assigned ? state.bundleDetail.get(String(assigned.id)) : null;
+      const missingServer = !detail || !detail.email;
+      return acc.authState !== "authenticated" || missingServer;
+    });
+    for (const acc of candidates) {
+      if (loginInFlight.has(acc.uuid)) continue;
+      loginInFlight.add(acc.uuid);
+      let synced = false;
+      try {
+        const probe = await invoke<any>("qiang_probe_account", { uuid: acc.uuid });
+        if (probe && probe.authenticated) {
+          const assigned = state.assigned.find((a) => a.uuid === acc.uuid);
+          const id = assigned?.id || "";
+          let syncOk = false;
+          if (id) {
+            try {
+              const qd = probe.quotaDetail || null;
+              let quota: any = null;
+              if (qd && typeof qd === "object") {
+                const usedRaw = qd.planUsedPercent ?? (probe.quotaPercent != null ? 100 - Number(probe.quotaPercent) : null);
+                const used = usedRaw == null || !Number.isFinite(Number(usedRaw)) ? null : Math.max(0, Math.min(100, Number(usedRaw)));
+                quota = {
+                  ...qd,
+                  planUsedPercent: used == null ? undefined : Math.round(used),
+                  usedPercent: used,
+                  remainPercent: used == null ? null : Math.round((100 - used) * 10) / 10,
+                  resetText: qd.planSubtext || qd.resetText || "",
+                };
+              }
+              const email = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(probe.email || "")) ? String(probe.email).trim().toLowerCase() : "";
+              await api("/api/muse/desktop-login-sync", "POST", {
+                id, email, quota, cookies: Array.isArray(probe.cookies) ? probe.cookies : [],
+              });
+              syncOk = true;
+            } catch { /* 回传失败保留本地，下轮再试 */ }
+          }
+          if (syncOk) {
+            loginDone.add(acc.uuid);
+            synced = true;
+            await refreshAccountInfoInPlace();
+            toast(`已同步登录信息${probe.email ? "：" + probe.email : ""}`);
+          } else {
+            loginTries.set(acc.uuid, (loginTries.get(acc.uuid) || 0) + 1);
+          }
+        } else {
+          loginTries.set(acc.uuid, (loginTries.get(acc.uuid) || 0) + 1);
+        }
+      } catch {
+        loginTries.set(acc.uuid, (loginTries.get(acc.uuid) || 0) + 1);
+      } finally {
+        loginInFlight.delete(acc.uuid);
+      }
+      if (synced) break; // 每次只刷一个，避免同时重绘侧栏
+    }
+  } finally {
+    loginPollBusy = false;
+  }
+}
+
+function ensureLoginWatcher(): void {
+  if (loginWatchTimer !== undefined) return;
+  loginWatchTimer = window.setInterval(() => { void pollMuseLoginOnce(); }, 2500);
+  window.setTimeout(() => { void pollMuseLoginOnce(); }, 1200);
+}
+
 async function syncAccounts(openId = ""): Promise<void> {
   state.busy = true; state.error = "";
   setLoginBusy(true, "同步中…");
@@ -1151,6 +1250,8 @@ async function syncAccounts(openId = ""): Promise<void> {
     state.tilePage = 0;
     hideNativeViews();
     await refreshWindows();
+    ensureLoginWatcher();
+    void pollMuseLoginOnce();
     toast(`已同步 ${state.assigned.length} 个分配号`);
     if (openId) {
       // 轻量等待本地 profile 就绪：只重取窗口列表，不再反复导入整个号包（避免卡死）

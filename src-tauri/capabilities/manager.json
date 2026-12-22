@@ -136,6 +136,7 @@
     "allow-qiang-import-bundle",
     "allow-qiang-import-bundle-text",
     "allow-qiang-fetch-bundle-selected",
+    "allow-qiang-probe-account",
     "allow-qiang-tile",
     "allow-qiang-untile",
     "allow-qiang-back",

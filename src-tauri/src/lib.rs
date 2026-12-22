@@ -236,6 +236,17 @@ async fn qiang_fetch_bundle_selected(
   Ok(body)
 }
 
+/// 账号池登录探测：读取该号 WebView2 Cookie，返回是否已登录、邮箱、额度、Cookie 列表。
+#[cfg(windows)]
+#[tauri::command]
+async fn qiang_probe_account(
+  app: tauri::AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  uuid: String,
+) -> Result<serde_json::Value, String> {
+  mgr.qiang_probe_login(&app, &uuid).await
+}
+
 #[tauri::command]
 async fn qiang_logout(state: State<'_, Arc<QiangSessionState>>) -> Result<(), String> {
   *state.base_url.lock().unwrap() = None;
@@ -4466,6 +4477,8 @@ pub fn run() {
       qiang_import_bundle_text,
       #[cfg(desktop)]
       qiang_fetch_bundle_selected,
+      #[cfg(windows)]
+      qiang_probe_account,
       #[cfg(desktop)]
       qiang_tile,
       #[cfg(desktop)]

@@ -4751,6 +4751,140 @@ impl SessionManager {
     });
   }
 
+  /// 账号池专用：检查某个 Muse 号是否已在原生画面登录成功。
+  /// 读 WebView2 里的真实 Cookie（hatch_sess）+ 页面身份 + 协议额度；
+  /// 成功后同步更新本地账号登录态/额度，并把 Cookie/邮箱/额度交给前端回传号池。
+  #[cfg(windows)]
+  pub async fn qiang_probe_login(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    uuid: &str,
+  ) -> Result<serde_json::Value, String> {
+    let uuid = normalize_uuid(uuid).ok_or_else(|| "账号标识无效".to_string())?;
+    let key = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: uuid.clone(),
+    };
+    let (proxy_url, allowed_hosts) = {
+      let locked = self.inner.lock().await;
+      let account = locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+        .ok_or_else(|| "本地未找到该号".to_string())?;
+      let proxy = Self::resolve_account_effective_proxy(&locked.store, account)?;
+      let hosts = resolve_provider(&key.provider_id)
+        .map(|spec| spec.cookie_hosts())
+        .unwrap_or_default();
+      (proxy, hosts)
+    };
+    let specs = self
+      .read_windows_cookie_specs_for_hosts(app, &key, allowed_hosts)
+      .await?;
+    let has_sess = specs
+      .iter()
+      .any(|c| c.name == "hatch_sess" && !c.value.trim().is_empty());
+    if !has_sess {
+      return Ok(serde_json::json!({ "authenticated": false }));
+    }
+    let cookie_header = specs
+      .iter()
+      .filter(|c| {
+        let d = c.domain.trim_start_matches('.');
+        d == "muse.ai" || d.ends_with(".muse.ai")
+      })
+      .map(|c| format!("{}={}", c.name, c.value))
+      .collect::<Vec<_>>()
+      .join("; ");
+    let outcome =
+      crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await;
+    let (quota_text, quota_percent, quota_detail) = match outcome {
+      crate::protocol_client::ProtocolOutcome::Ok(st) => {
+        (st.quota_text, st.quota_percent, st.quota_detail)
+      }
+      _ => (None, None, None),
+    };
+    let mut email: Option<String> = None;
+    let webview_opt = {
+      let locked = self.inner.lock().await;
+      locked
+        .warm_pool
+        .get(&key)
+        .and_then(|entry| app.get_webview(&entry.webview_label))
+    };
+    if let Some(wv) = webview_opt {
+      if let Some(probe) = Self::eval_identity_probe(&wv).await {
+        if probe.is_auth && !probe.email.trim().is_empty() {
+          email = Some(probe.email.trim().to_string());
+        }
+      }
+    }
+    if email.is_none() {
+      email = platform::extract_identity_hint_from_cookies(&specs);
+    }
+    {
+      let mut locked = self.inner.lock().await;
+      let mut changed = false;
+      if let Some(target) = locked
+        .store
+        .accounts
+        .iter_mut()
+        .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+      {
+        if target.auth_state != AuthState::Authenticated {
+          target.auth_state = AuthState::Authenticated;
+          target.auth_updated_at_ms = now_ms();
+          changed = true;
+        }
+        if let Some(qd) = quota_detail.clone() {
+          if target.quota_detail.as_ref() != Some(&qd) {
+            target.quota_detail = Some(qd);
+            changed = true;
+          }
+        }
+        if let Some(pct) = quota_percent {
+          if target.quota_percent != Some(pct) {
+            target.quota_percent = Some(pct);
+            changed = true;
+          }
+        }
+        if let Some(qt) = quota_text.clone() {
+          if target.quota_text.as_deref() != Some(qt.as_str()) {
+            target.quota_text = Some(qt);
+            changed = true;
+          }
+        }
+      }
+      if changed {
+        let _ = locked.persist_metadata();
+      }
+    }
+    let cookies: Vec<serde_json::Value> = specs
+      .iter()
+      .map(|c| {
+        serde_json::json!({
+          "name": c.name,
+          "value": c.value,
+          "domain": c.domain,
+          "path": c.path,
+          "secure": c.secure,
+          "httpOnly": c.http_only,
+          "sameSite": c.same_site,
+          "maxAgeSecs": c.max_age_secs,
+        })
+      })
+      .collect();
+    Ok(serde_json::json!({
+      "authenticated": true,
+      "email": email,
+      "quotaText": quota_text,
+      "quotaPercent": quota_percent,
+      "quotaDetail": quota_detail,
+      "cookies": cookies,
+    }))
+  }
+
   #[cfg(desktop)]
   pub(super) async fn eval_identity_probe(webview: &tauri::Webview) -> Option<DesktopProbeResult> {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
