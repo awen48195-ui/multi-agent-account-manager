@@ -247,6 +247,156 @@ async fn qiang_probe_account(
   mgr.qiang_probe_login(&app, &uuid).await
 }
 
+/// 账号池会员端一键更新：查询线上最新安装包版本。
+#[cfg(windows)]
+fn qiang_version_parts(raw: &str) -> Vec<u64> {
+  raw
+    .trim()
+    .trim_start_matches(['v', 'V'])
+    .split('.')
+    .map(|seg| {
+      seg.trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse::<u64>()
+        .unwrap_or(0)
+    })
+    .collect()
+}
+
+#[cfg(windows)]
+fn qiang_is_newer_version(latest: &str, current: &str) -> bool {
+  let l = qiang_version_parts(latest);
+  let c = qiang_version_parts(current);
+  let max_len = l.len().max(c.len());
+  for i in 0..max_len {
+    let lv = *l.get(i).unwrap_or(&0);
+    let cv = *c.get(i).unwrap_or(&0);
+    if lv != cv {
+      return lv > cv;
+    }
+  }
+  false
+}
+
+#[cfg(windows)]
+async fn qiang_latest_installer_info(base: &str) -> Result<(String, u64), String> {
+  let client = platform::new_reqwest_client_builder()
+    .build()
+    .map_err(|e| e.to_string())?;
+  let response = client
+    .get(format!("{base}/api/qiang/native-installer-info"))
+    .send()
+    .await
+    .map_err(|e| format!("检查更新失败：{e}"))?;
+  let status = response.status();
+  let body = response.text().await.map_err(|e| e.to_string())?;
+  if !status.is_success() {
+    return Err(qiang_http_error(status, &body));
+  }
+  let value: serde_json::Value =
+    serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败：{e}"))?;
+  let version = value
+    .get("version")
+    .and_then(|v| v.as_str())
+    .unwrap_or("")
+    .trim()
+    .trim_start_matches(['v', 'V'])
+    .to_string();
+  if version.is_empty() {
+    return Err("服务器没有返回最新版本号".to_string());
+  }
+  let size = value.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+  Ok((version, size))
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn qiang_check_update(
+  state: State<'_, Arc<QiangSessionState>>,
+) -> Result<serde_json::Value, String> {
+  let base = state
+    .base_url
+    .lock()
+    .unwrap()
+    .clone()
+    .ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let (latest, size) = qiang_latest_installer_info(&base).await?;
+  let current = env!("CARGO_PKG_VERSION").to_string();
+  Ok(serde_json::json!({
+    "currentVersion": current,
+    "latestVersion": latest,
+    "hasUpdate": qiang_is_newer_version(&latest, &current),
+    "size": size,
+  }))
+}
+
+/// 下载线上最新安装包并静默覆盖安装，安装器完成后自动重启客户端。
+#[cfg(windows)]
+#[tauri::command]
+async fn qiang_install_update(
+  app: tauri::AppHandle,
+  state: State<'_, Arc<QiangSessionState>>,
+) -> Result<serde_json::Value, String> {
+  let base = state
+    .base_url
+    .lock()
+    .unwrap()
+    .clone()
+    .ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let (latest, _size) = qiang_latest_installer_info(&base).await?;
+  let current = env!("CARGO_PKG_VERSION").to_string();
+  if !qiang_is_newer_version(&latest, &current) {
+    return Err(format!("当前已是最新版本 v{current}"));
+  }
+  let client = platform::new_reqwest_client_builder()
+    .build()
+    .map_err(|e| e.to_string())?;
+  let response = client
+    .get(format!("{base}/api/qiang/native-installer"))
+    .send()
+    .await
+    .map_err(|e| format!("下载更新包失败：{e}"))?;
+  let status = response.status();
+  if !status.is_success() {
+    let body = response.text().await.unwrap_or_default();
+    return Err(qiang_http_error(status, &body));
+  }
+  let bytes = response
+    .bytes()
+    .await
+    .map_err(|e| format!("下载更新包中断：{e}"))?;
+  if bytes.len() < 1024 || &bytes[..2] != b"MZ" {
+    return Err("更新包下载不完整，请重试".to_string());
+  }
+  let dir = std::env::temp_dir().join("qiang-native-update");
+  std::fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败：{e}"))?;
+  let setup = dir.join(format!("QiangAI-Native-Pool-Setup-{latest}.exe"));
+  std::fs::write(&setup, &bytes).map_err(|e| format!("保存更新包失败：{e}"))?;
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x00000008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+    std::process::Command::new(&setup)
+      .args(["/S", "/UPDATE", "/R"])
+      .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+      .spawn()
+      .map_err(|e| format!("启动安装程序失败：{e}"))?;
+  }
+  let app_handle = app.clone();
+  tauri::async_runtime::spawn(async move {
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    app_handle.exit(0);
+  });
+  Ok(serde_json::json!({
+    "ok": true,
+    "version": latest,
+    "status": "restarting",
+  }))
+}
+
 #[tauri::command]
 async fn qiang_logout(state: State<'_, Arc<QiangSessionState>>) -> Result<(), String> {
   *state.base_url.lock().unwrap() = None;
@@ -4479,6 +4629,10 @@ pub fn run() {
       qiang_fetch_bundle_selected,
       #[cfg(windows)]
       qiang_probe_account,
+      #[cfg(windows)]
+      qiang_check_update,
+      #[cfg(windows)]
+      qiang_install_update,
       #[cfg(desktop)]
       qiang_tile,
       #[cfg(desktop)]

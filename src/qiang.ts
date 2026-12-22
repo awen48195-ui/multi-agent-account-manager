@@ -52,6 +52,10 @@ const state = {
   maximizedId: "",
   focusId: "",
   noteEdit: null as null | { id: string; value: string },
+  updateCurrent: "",
+  updateLatest: "",
+  updateHas: false,
+  updateBusy: false,
 };
 
 let workbenchKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
@@ -90,8 +94,59 @@ function topActions(): string {
     <button class="btn ghost" id="refresh-btn">刷新</button>
     <button class="btn ghost" id="dl-bundle">下载原生号包</button>
     <button class="btn ghost" id="import-bundle" title="从 .maam 号包导入恢复登录态">导入原生号包</button>
+    <button class="btn ${state.updateHas ? "purple" : "ghost"}" id="update-btn" ${state.updateBusy ? "disabled" : ""} title="检查并更新到最新版本">${state.updateBusy ? "更新中…" : (state.updateHas && state.updateLatest ? `更新到 v${esc(state.updateLatest)}` : "更新")}</button>
     <button class="btn ghost" id="logout-btn">退出</button>
     <button class="btn ghost" id="help-btn">使用说明</button>`;
+}
+
+function refreshUpdateBtn(): void {
+  const btn = document.querySelector<HTMLButtonElement>("#update-btn");
+  if (!btn) return;
+  btn.disabled = state.updateBusy;
+  btn.textContent = state.updateBusy ? "更新中…" : (state.updateHas && state.updateLatest ? `更新到 v${state.updateLatest}` : "更新");
+  btn.classList.toggle("purple", state.updateHas && !state.updateBusy);
+  btn.classList.toggle("ghost", !(state.updateHas && !state.updateBusy));
+}
+
+async function checkQiangUpdate(silent = true): Promise<any> {
+  try {
+    const res = await invoke<any>("qiang_check_update");
+    state.updateCurrent = String(res?.currentVersion || "");
+    state.updateLatest = String(res?.latestVersion || "");
+    state.updateHas = Boolean(res?.hasUpdate);
+    refreshUpdateBtn();
+    return res;
+  } catch (e) {
+    if (!silent) toast(`检查更新失败：${String(e)}`);
+    return null;
+  }
+}
+
+async function installQiangUpdate(): Promise<void> {
+  if (state.updateBusy) return;
+  state.updateBusy = true;
+  refreshUpdateBtn();
+  toast("正在检查更新…");
+  try {
+    const res = await invoke<any>("qiang_check_update");
+    state.updateCurrent = String(res?.currentVersion || "");
+    state.updateLatest = String(res?.latestVersion || "");
+    state.updateHas = Boolean(res?.hasUpdate);
+    if (!res?.hasUpdate) {
+      state.updateBusy = false;
+      refreshUpdateBtn();
+      toast(`当前已是最新版本${state.updateCurrent ? " v" + state.updateCurrent : ""}`);
+      return;
+    }
+    refreshUpdateBtn();
+    toast(`发现新版本 v${state.updateLatest}，正在下载安装包…`);
+    const out = await invoke<any>("qiang_install_update");
+    toast(`正在安装 v${out?.version || state.updateLatest}，完成后会自动重启…`);
+  } catch (e) {
+    state.updateBusy = false;
+    refreshUpdateBtn();
+    toast(`更新失败：${String(e)}`);
+  }
 }
 
 /* 顶栏第二行：tab + 分屏/智能切号。原生窗口从顶栏下方铺，这里永远可点 */
@@ -626,6 +681,7 @@ async function bindWorkbench(): Promise<void> {
     void downloadBundle(ids);
   });
   document.querySelector("#import-bundle")?.addEventListener("click", () => void importBundle());
+  document.querySelector("#update-btn")?.addEventListener("click", () => void installQiangUpdate());
   document.querySelector("#dl-dir-btn")?.addEventListener("click", () => void chooseDownloadDir());
   document.querySelector("#open-dir-btn")?.addEventListener("click", () => void openDownloadDir());
   document.querySelectorAll<HTMLElement>("[data-reload-tile]").forEach(el => {
@@ -1260,6 +1316,11 @@ async function syncAccounts(openId = ""): Promise<void> {
     ensureLoginWatcher();
     void pollMuseLoginOnce();
     toast(`已同步 ${state.assigned.length} 个分配号`);
+    window.setTimeout(() => {
+      void checkQiangUpdate(true).then((r) => {
+        if (r?.hasUpdate) toast(`发现新版本 v${r.latestVersion}，点右上角「更新」即可升级`);
+      });
+    }, 1800);
     if (openId) {
       // 轻量等待本地 profile 就绪：只重取窗口列表，不再反复导入整个号包（避免卡死）
       let opened = false;
