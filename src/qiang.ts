@@ -106,7 +106,7 @@ function topControls(): string {
   </div>` : "";
   const search = `<div class="ctrl-search">
       <div class="side-search"><span>⌕</span><input id="account-search" type="search" placeholder="搜索账号、邮箱、备注…" value="${esc(state.search)}" /></div>
-      <button type="button" id="add-account-btn" title="添加新账号">+</button>
+      ${state.user?.role === "admin" ? `<button type="button" id="add-account-btn" title="添加新账号">+</button>` : ""}
     </div>`;
   return `${search}
     <div class="tool-right">
@@ -751,7 +751,7 @@ async function bindWorkbench(): Promise<void> {
     const name = (document.querySelector<HTMLInputElement>("#new-name")?.value || "").trim();
     const email = (document.querySelector<HTMLInputElement>("#new-email")?.value || "").trim();
     const ip = (document.querySelector<HTMLSelectElement>("#new-ip")?.value || "ip1").trim();
-    if (!name) return;
+    if (!name) { toast("请先填写号名（如 号12）"); return; }
     const submit = addForm.querySelector<HTMLButtonElement>("button[type=submit]");
     if (submit) { submit.disabled = true; submit.textContent = "创建中…"; }
     state.addBusy = true;
