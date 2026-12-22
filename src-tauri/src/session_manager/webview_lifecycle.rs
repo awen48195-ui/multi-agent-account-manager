@@ -167,9 +167,10 @@ impl SessionManager {
         {
           let _ = wv.eval("window.location.reload();");
         }
+        return Ok(());
       }
     }
-    Ok(())
+    Err("该号窗口还没打开，请先点开这个号再刷新".to_string())
   }
 
   pub async fn set_modal_active(
