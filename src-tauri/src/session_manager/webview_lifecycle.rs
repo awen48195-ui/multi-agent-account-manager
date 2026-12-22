@@ -4871,12 +4871,25 @@ impl SessionManager {
         .map(|spec| spec.cookie_hosts())
         .unwrap_or_default()
     };
-    let specs = self
+    crate::observability::log_event("INFO", "qiang_probe", &format!("start uuid={uuid}"));
+    let specs = match self
       .read_windows_cookie_specs_for_hosts(app, &key, allowed_hosts)
-      .await?;
+      .await
+    {
+      Ok(v) => v,
+      Err(e) => {
+        crate::observability::log_event("WARN", "qiang_probe", &format!("cookies err: {e}"));
+        return Err(e);
+      }
+    };
     let has_sess = specs
       .iter()
       .any(|c| c.name == "hatch_sess" && !c.value.trim().is_empty());
+    crate::observability::log_event(
+      "INFO",
+      "qiang_probe",
+      &format!("cookies={} has_sess={has_sess}", specs.len()),
+    );
     if !has_sess {
       return Ok(serde_json::json!({ "authenticated": false }));
     }
@@ -4950,6 +4963,11 @@ impl SessionManager {
         locked.app_data_dir.clone()
       };
       email = Self::read_muse_profile_email_from_autofill(&app_data_dir, &uuid);
+      crate::observability::log_event(
+        "INFO",
+        "qiang_probe",
+        &format!("autofill email={:?}", email),
+      );
     }
     let (stored_quota_text, stored_quota_percent, stored_quota_detail) = {
       let mut locked = self.inner.lock().await;
