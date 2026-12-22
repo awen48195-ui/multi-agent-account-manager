@@ -1189,11 +1189,18 @@ async function pollMuseLoginOnce(): Promise<void> {
               syncOk = true;
             } catch { /* 回传失败保留本地，下轮再试 */ }
           }
+          const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(probe.email || ""));
           if (syncOk) {
-            loginDone.add(acc.uuid);
             synced = true;
             await refreshAccountInfoInPlace();
-            toast(`已同步登录信息${probe.email ? "：" + probe.email : ""}`);
+            if (emailOk) {
+              loginDone.add(acc.uuid);
+              toast(`已同步登录信息：${String(probe.email).trim().toLowerCase()}`);
+            } else {
+              const n = (loginTries.get(acc.uuid) || 0) + 1;
+              loginTries.set(acc.uuid, n);
+              if (n === 1) toast("已识别登录态，正在同步邮箱与额度…");
+            }
           } else {
             loginTries.set(acc.uuid, (loginTries.get(acc.uuid) || 0) + 1);
           }

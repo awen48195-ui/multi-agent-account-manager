@@ -4806,6 +4806,9 @@ impl SessionManager {
       _ => (None, None, None),
     };
     let mut email: Option<String> = None;
+    let mut quota_text = quota_text;
+    let mut quota_percent = quota_percent;
+    let mut quota_detail = quota_detail;
     let webview_opt = {
       let locked = self.inner.lock().await;
       locked
@@ -4813,19 +4816,58 @@ impl SessionManager {
         .get(&key)
         .and_then(|entry| app.get_webview(&entry.webview_label))
     };
-    if let Some(wv) = webview_opt {
-      if let Some(probe) = Self::eval_identity_probe(&wv).await {
-        if probe.is_auth && !probe.email.trim().is_empty() {
-          email = Some(probe.email.trim().to_string());
+    if let Some(wv) = webview_opt.as_ref() {
+      let mut probe = Self::eval_identity_probe(wv).await;
+      let missing_email = probe
+        .as_ref()
+        .map(|p| p.email.trim().is_empty())
+        .unwrap_or(true);
+      let missing_quota = quota_detail.is_none() && quota_text.is_none();
+      if missing_email || missing_quota {
+        // 后台隐藏页面可能还没拉过身份/额度接口，主动触发一次再等页面响应。
+        let _ = wv.eval(
+          r#"(() => { try {
+            if (typeof window.__maamRefreshIdentity === 'function') window.__maamRefreshIdentity();
+            if (typeof window.__maamRefreshBackendQuota === 'function') window.__maamRefreshBackendQuota(true);
+          } catch (_) {} })()"#,
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        if let Some(p2) = Self::eval_identity_probe(wv).await {
+          if p2.is_auth
+            && probe
+              .as_ref()
+              .map(|p| p.email.trim().is_empty())
+              .unwrap_or(true)
+          {
+            probe = Some(p2);
+          }
+        }
+      }
+      if let Some(p) = probe {
+        if !p.email.trim().is_empty() {
+          email = Some(p.email.trim().to_string());
+        }
+        if quota_detail.is_none() {
+          if let Some(qd) = p.quota_detail {
+            quota_detail = Some(qd);
+            quota_percent = p.quota_pct;
+            if !p.quota_text.trim().is_empty() {
+              quota_text = Some(p.quota_text);
+            }
+          } else if !p.quota_text.trim().is_empty() {
+            quota_text = Some(p.quota_text);
+            quota_percent = p.quota_pct;
+          }
         }
       }
     }
     if email.is_none() {
       email = platform::extract_identity_hint_from_cookies(&specs);
     }
-    {
+    let (stored_quota_text, stored_quota_percent, stored_quota_detail) = {
       let mut locked = self.inner.lock().await;
       let mut changed = false;
+      let mut existing = (None, None, None);
       if let Some(target) = locked
         .store
         .accounts
@@ -4855,10 +4897,21 @@ impl SessionManager {
             changed = true;
           }
         }
+        existing = (
+          target.quota_text.clone(),
+          target.quota_percent,
+          target.quota_detail.clone(),
+        );
       }
       if changed {
         let _ = locked.persist_metadata();
       }
+      existing
+    };
+    if quota_detail.is_none() && quota_text.is_none() {
+      quota_detail = stored_quota_detail;
+      quota_percent = stored_quota_percent;
+      quota_text = stored_quota_text;
     }
     let cookies: Vec<serde_json::Value> = specs
       .iter()
