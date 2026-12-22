@@ -573,7 +573,7 @@ pub fn sync_pool_routes(pool_id: &str, proxies: &[url::Url], dynamic_rotating: b
 fn needs_local_bridge(proxy: &url::Url) -> bool {
   match proxy.scheme() {
     "http" => !proxy.username().is_empty() || proxy.password().is_some(),
-    "https" | "socks5" | "socks5h" => true,
+    "https" | "socks5" | "socks5h" | "qsocks" => true,
     _ => false,
   }
 }
@@ -586,7 +586,7 @@ pub fn resolve_local_http_proxy(upstream: &url::Url) -> Result<url::Url, String>
 }
 
 pub(crate) fn resolve_media_http_proxy(upstream: &url::Url) -> Result<url::Url, String> {
-  if !matches!(upstream.scheme(), "http" | "https" | "socks5" | "socks5h") {
+  if !matches!(upstream.scheme(), "http" | "https" | "socks5" | "socks5h" | "qsocks") {
     return Err("媒体下载代理协议不受支持".to_string());
   }
   resolve_http_proxy_bridge(upstream, true)
@@ -770,43 +770,92 @@ async fn connect_upstream_tcp(upstream: &url::Url) -> Result<TcpStream, String> 
   Ok(stream)
 }
 
+async fn tls_connect_tcp(
+  host: &str,
+  stream: TcpStream,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+  static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+  let config = CONFIG.get_or_init(|| {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+      for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+      }
+    }
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+      rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("valid TLS versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Arc::new(cfg)
+  });
+  let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+    .map_err(|err| err.to_string())?;
+  tokio::time::timeout(
+    CONNECT_TIMEOUT,
+    tokio_rustls::TlsConnector::from(Arc::clone(config)).connect(server_name, stream),
+  )
+  .await
+  .map_err(|_| "HTTPS 代理握手超时".to_string())?
+  .map_err(|err| err.to_string())
+}
+
+/// qsocks://user:pass@host:443/api/socks-ws —— 通过 443 HTTPS 站点的 Upgrade 隧道
+/// 连接到服务端本机 SOCKS5 中继（客户端网络常封锁 10801 等高位端口）。
+/// 隧道建立后，后续字节流就是普通的 SOCKS5 协议，由调用方继续握手。
+async fn connect_qsocks_tunnel(upstream: &url::Url) -> Result<Box<dyn ProxyStream>, String> {
+  let host = upstream.host_str().ok_or_else(|| "代理缺少主机".to_string())?.trim_matches(['[', ']']);
+  let stream = connect_upstream_tcp(upstream).await?;
+  let mut tls = tls_connect_tcp(host, stream).await?;
+  let port = upstream.port_or_known_default().unwrap_or(443);
+  let host_header = if port == 443 {
+    host.to_string()
+  } else {
+    format!("{host}:{port}")
+  };
+  let req = format!(
+    "GET /api/socks-ws HTTP/1.1\r\nHost: {host_header}\r\nConnection: Upgrade\r\nUpgrade: socks-relay\r\n\r\n"
+  );
+  tls
+    .write_all(req.as_bytes())
+    .await
+    .map_err(|e| format!("SOCKS 隧道升级请求失败: {e}"))?;
+  let (resp_buf, resp_end) = tokio::time::timeout(CONNECT_TIMEOUT, read_http_head(&mut tls))
+    .await
+    .map_err(|_| "SOCKS 隧道升级响应超时".to_string())??;
+  let status_line = std::str::from_utf8(&resp_buf[..resp_end])
+    .unwrap_or_default()
+    .lines()
+    .next()
+    .unwrap_or_default();
+  let code = status_line
+    .split_whitespace()
+    .nth(1)
+    .and_then(|s| s.parse::<u16>().ok())
+    .unwrap_or(0);
+  if code != 101 {
+    return Err(format!("SOCKS 隧道升级失败: {status_line}"));
+  }
+  Ok(Box::new(tls))
+}
+
 async fn connect_upstream(upstream: &url::Url) -> Result<Box<dyn ProxyStream>, String> {
+  if upstream.scheme() == "qsocks" {
+    return connect_qsocks_tunnel(upstream).await;
+  }
   let stream = connect_upstream_tcp(upstream).await?;
   if upstream.scheme() != "https" {
     return Ok(Box::new(stream));
   }
   let host = upstream.host_str().ok_or_else(|| "代理缺少主机".to_string())?.trim_matches(['[', ']']);
-  let handshake = async {
-    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    let config = CONFIG.get_or_init(|| {
-      let _ = rustls::crypto::ring::default_provider().install_default();
-      let mut roots = rustls::RootCertStore::empty();
-      roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-      #[cfg(not(any(target_os = "android", target_os = "ios")))]
-      {
-        for cert in rustls_native_certs::load_native_certs().certs {
-          let _ = roots.add(cert);
-        }
-      }
-      let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-      ))
-      .with_safe_default_protocol_versions()
-      .expect("valid TLS versions")
-      .with_root_certificates(roots)
-      .with_no_client_auth();
-      cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-      Arc::new(cfg)
-    });
-    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-      .map_err(|err| err.to_string())?;
-    tokio_rustls::TlsConnector::from(Arc::clone(config))
-      .connect(server_name, stream).await.map_err(|err| err.to_string())
-  };
-  let stream = tokio::time::timeout(CONNECT_TIMEOUT, handshake)
-    .await
-    .map_err(|_| "HTTPS 代理握手超时".to_string())??;
-  Ok(Box::new(stream))
+  let tls = tls_connect_tcp(host, stream).await?;
+  Ok(Box::new(tls))
 }
 
 async fn socks5_handshake_connect<S: AsyncRead + AsyncWrite + Unpin>(

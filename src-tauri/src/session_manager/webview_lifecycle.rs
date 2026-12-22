@@ -158,7 +158,15 @@ impl SessionManager {
     };
     if let Some(label) = label_opt {
       if let Some(wv) = app.get_webview(&label) {
-        let _ = wv.eval("window.location.reload();");
+        #[cfg(windows)]
+        {
+          // 错误页（ERR_TUNNEL_CONNECTION_FAILED 等）上 eval 常常不生效，用 WebView2 原生 Reload 重试。
+          platform::reload_windows_webview(&wv);
+        }
+        #[cfg(not(windows))]
+        {
+          let _ = wv.eval("window.location.reload();");
+        }
       }
     }
     Ok(())

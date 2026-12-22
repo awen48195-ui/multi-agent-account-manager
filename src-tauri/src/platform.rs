@@ -541,11 +541,16 @@ pub fn parse_account_proxy(raw: &str) -> Result<Option<url::Url>, String> {
     9
   } else if raw.get(..10).is_some_and(|prefix| prefix.eq_ignore_ascii_case("socks5h://")) {
     10
+  } else if raw.get(..9).is_some_and(|prefix| prefix.eq_ignore_ascii_case("qsocks://")) {
+    9
   } else {
     return Err(invalid());
   };
   let rest = &raw[scheme_len..];
-  let authority_with_auth = rest.strip_suffix('/').unwrap_or(rest);
+  let authority_with_auth = rest
+    .split_once('/')
+    .map(|(before, _)| before)
+    .unwrap_or(rest);
   let authority = authority_with_auth
     .rsplit_once('@')
     .map(|(_, host_port)| host_port)
@@ -561,10 +566,15 @@ pub fn parse_account_proxy(raw: &str) -> Result<Option<url::Url>, String> {
     return Err(invalid());
   }
   let parsed = url::Url::parse(raw).map_err(|_| invalid())?;
-  if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h")
+  let is_qsocks = parsed.scheme() == "qsocks";
+  if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h" | "qsocks")
     || parsed.host().is_none()
     || !parsed.port_or_known_default().is_some_and(|port| port != 0)
-    || !matches!(parsed.path(), "" | "/")
+    || (if is_qsocks {
+      !matches!(parsed.path(), "" | "/" | "/api/socks-ws")
+    } else {
+      !matches!(parsed.path(), "" | "/")
+    })
     || parsed.query().is_some()
     || parsed.fragment().is_some()
   {
@@ -697,6 +707,20 @@ fn unescape_template_braces(s: &str) -> String {
 
 #[allow(dead_code)]
 pub fn format_account_proxy(proxy: &url::Url) -> String {
+  if proxy.scheme() == "qsocks" {
+    let host = proxy.host_str().expect("validated proxy host");
+    let port = proxy.port_or_known_default().unwrap_or(443);
+    let path = if proxy.path() == "/api/socks-ws" { "/api/socks-ws" } else { "/api/socks-ws" };
+    if !proxy.username().is_empty() || proxy.password().is_some() {
+      let user = unescape_template_braces(proxy.username());
+      if let Some(pass) = proxy.password() {
+        let pass = unescape_template_braces(pass);
+        return format!("qsocks://{user}:{pass}@{host}:{port}{path}");
+      }
+      return format!("qsocks://{user}@{host}:{port}{path}");
+    }
+    return format!("qsocks://{host}:{port}{path}");
+  }
   let scheme = match proxy.scheme() {
     "https" => "https",
     "socks5" | "socks5h" => "socks5",
@@ -5308,6 +5332,18 @@ pub fn force_show_and_reload_windows_webview(webview: &tauri::Webview) {
   let _ = webview.with_webview(|pwv| unsafe {
     let controller = pwv.controller();
     let _ = controller.SetIsVisible(true);
+    if let Ok(core) = controller.CoreWebView2() {
+      let _ = core.Reload();
+    }
+  });
+}
+
+/// 原生 Reload（不改显隐）：对 WebView2 错误页（ERR_TUNNEL_CONNECTION_FAILED 等）也生效，
+/// 比 eval window.location.reload() 可靠。
+#[cfg(windows)]
+pub fn reload_windows_webview(webview: &tauri::Webview) {
+  let _ = webview.with_webview(|pwv| unsafe {
+    let controller = pwv.controller();
     if let Ok(core) = controller.CoreWebView2() {
       let _ = core.Reload();
     }
