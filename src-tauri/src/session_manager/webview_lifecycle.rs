@@ -4751,6 +4751,98 @@ impl SessionManager {
     });
   }
 
+  /// 从该号 WebView2 资料目录的「Web Data」自动填充记录中找本号登录邮箱。
+  #[cfg(windows)]
+  fn read_muse_profile_email_from_autofill(
+    app_data_dir: &std::path::Path,
+    uuid: &str,
+  ) -> Option<String> {
+    use rusqlite::Connection;
+    let base = app_data_dir
+      .join("profiles")
+      .join(uuid)
+      .join("EBWebView")
+      .join("Default");
+    let src = base.join("Web Data");
+    if !src.is_file() {
+      return None;
+    }
+    let stamp = format!("{}-{}", std::process::id(), uuid);
+    let tmp = std::env::temp_dir().join(format!("qiang-webdata-{stamp}.db"));
+    let tmp_journal = std::env::temp_dir().join(format!("qiang-webdata-{stamp}.db-journal"));
+    let _ = std::fs::copy(&src, &tmp);
+    let journal = base.join("Web Data-journal");
+    if journal.is_file() {
+      let _ = std::fs::copy(&journal, &tmp_journal);
+    }
+    let pick = |raw: &str| -> Option<String> {
+      let s = raw.trim().to_lowercase();
+      if s.len() < 6 || s.len() > 120 || s.chars().any(|c| c.is_whitespace()) {
+        return None;
+      }
+      let (a, b) = s.split_once('@')?;
+      if a.is_empty() || b.is_empty() || !b.contains('.') {
+        return None;
+      }
+      if b.ends_with("muse.ai") || b.ends_with("meta.com") || b.ends_with("facebook.com") {
+        return None;
+      }
+      Some(s)
+    };
+    let mut result: Option<String> = None;
+    if let Ok(conn) = Connection::open(&tmp) {
+      let mut preferred: Option<String> = None;
+      let mut any: Option<String> = None;
+      if let Ok(mut stmt) = conn.prepare(
+        "SELECT v.value, f.domain_value FROM autofill_edge_field_values v LEFT JOIN autofill_edge_field_client_info f ON f.field_id = v.field_id WHERE v.value LIKE '%@%' ORDER BY v.date_last_used DESC LIMIT 30",
+      ) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+          Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+          ))
+        }) {
+          for (value, domain) in rows.flatten() {
+            if let Some(email) = pick(&value) {
+              let dom = domain.to_lowercase();
+              if dom.contains("muse.ai") || dom.contains("meta.com") || dom.contains("facebook.com") {
+                preferred = Some(email);
+                break;
+              }
+              if any.is_none() {
+                any = Some(email);
+              }
+            }
+          }
+        }
+      }
+      if preferred.is_none() {
+        for q in [
+          "SELECT value FROM autofill WHERE value LIKE '%@%' ORDER BY date_last_used DESC LIMIT 20",
+          "SELECT value FROM autocomplete WHERE value LIKE '%@%' ORDER BY date_last_used DESC LIMIT 20",
+        ] {
+          if let Ok(mut stmt) = conn.prepare(q) {
+            if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+              for value in rows.flatten() {
+                if let Some(email) = pick(&value) {
+                  preferred = Some(email);
+                  break;
+                }
+              }
+            }
+          }
+          if preferred.is_some() {
+            break;
+          }
+        }
+      }
+      result = preferred.or(any);
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(&tmp_journal);
+    result
+  }
+
   /// 账号池专用：检查某个 Muse 号是否已在原生画面登录成功。
   /// 读 WebView2 里的真实 Cookie（hatch_sess）+ 页面身份 + 协议额度；
   /// 成功后同步更新本地账号登录态/额度，并把 Cookie/邮箱/额度交给前端回传号池。
@@ -4810,6 +4902,9 @@ impl SessionManager {
         // 后台隐藏页面可能还没拉过身份/额度接口，主动触发一次再等页面响应。
         let _ = wv.eval(
           r#"(() => { try {
+            window.__maamIdFetchDone = false;
+            window.__maamIdFetchInflight = false;
+            window.__maamEmailScanAt = 0;
             if (typeof window.__maamRefreshIdentity === 'function') window.__maamRefreshIdentity();
             if (typeof window.__maamRefreshBackendQuota === 'function') window.__maamRefreshBackendQuota(true);
           } catch (_) {} })()"#,
@@ -4846,6 +4941,15 @@ impl SessionManager {
     }
     if email.is_none() {
       email = platform::extract_identity_hint_from_cookies(&specs);
+    }
+    if email.is_none() {
+      // 页面脚本可能还没回写身份接口：从该号隔离资料的登录框自动填充记录里取邮箱
+      // （每个号独立 profile，只会有本号的登录邮箱）。
+      let app_data_dir = {
+        let locked = self.inner.lock().await;
+        locked.app_data_dir.clone()
+      };
+      email = Self::read_muse_profile_email_from_autofill(&app_data_dir, &uuid);
     }
     let (stored_quota_text, stored_quota_percent, stored_quota_detail) = {
       let mut locked = self.inner.lock().await;
