@@ -320,6 +320,12 @@ function accountBadge(w: Win): string {
 function accountName(w: Win): string {
   return String(w.alias || w.label || w.name || w.id || "");
 }
+/* 是否已登录：优先看服务端号包里的 Cookie 标记，其次看本机登录态/邮箱 */
+function windowLoggedIn(w: Win, detail?: any): boolean {
+  const d = detail || state.bundleDetail.get(String(w.id));
+  if (d && typeof d.hasCookies === "boolean") return d.hasCookies || w.authState === "authenticated";
+  return w.authState === "authenticated" || Boolean(w.email);
+}
 function sortByAccountNo(wins: Win[]): Win[] {
   return [...wins].sort((a, b) => accountNo(a) - accountNo(b) || accountName(a).localeCompare(accountName(b), "zh-CN"));
 }
@@ -404,16 +410,22 @@ function sideListHtml(): string {
     return [w.alias, w.label, w.name, w.email, w.note, state.notes[w.id], w.ip, w.exitIp]
       .some((v) => String(v || "").toLowerCase().includes(q));
   });
-  const items = list.map((w) => `
+  const items = list.map((w) => {
+    const detail = state.bundleDetail.get(String(w.id));
+    const loggedIn = windowLoggedIn(w, detail);
+    const needRemote = state.user?.role === "admin" && !loggedIn;
+    const statusTxt = w.email || (loggedIn ? "已登录 · 邮箱同步中" : "未登录 · 可远程登录");
+    return `
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
       <div class="avatar">${esc(accountBadge(w))}</div>
       <div class="acct-main">
-        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(w.email || (w.authState === "authenticated" ? "已登录 · 邮箱同步中" : "未登录 · 点此上号"))}</div>
+        <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(statusTxt)}</div>
         ${quotaBarsHtml(w.quota)}
-        <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button>${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
+        <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button>${needRemote ? `<button type="button" class="card-refresh" data-remote-login="${esc(w.id)}" title="在浏览器打开服务器上的该号登录页（不占本机内存，登录后自动同步）">远程登录</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
       </div>
-    </div>`).join("");
+    </div>`;
+  }).join("");
   return items || `<div class="hint" style="padding:12px">${q ? "没有匹配的号" : "暂无分配号，让管理员在 qiang-ai 网页端分配后点刷新。"}</div>`;
 }
 
@@ -556,17 +568,17 @@ const DEFAULT_PROXY_OPTIONS = [
 
 function renderAdd(): string {
   return `<div class="panel"><h3>添加新账号</h3>
-    <p class="hint">选好出口 IP 后，登录与该号后续使用都走同一条线路。<b>邮箱可不填</b>：创建后直接在原生画面打开 Muse 登录页，你手动输入账号密码即可。</p>
+    <p class="hint">选好出口 IP 后，登录与该号后续使用都走同一条线路。创建后会在<b>服务器</b>打开 Muse 登录页，并在浏览器新标签打开远程登录（不占本机内存）；登录成功后自动同步回号池，点该号即可原生使用。</p>
     <form id="add-form">
       <div class="form-grid">
-        <div class="field"><label>备注 / 号名</label><input id="new-name" required placeholder="如 号11" /></div>
-        <div class="field"><label>登录邮箱（可不填，稍后在原生画面手动输入）</label><input id="new-email" type="email" placeholder="name@example.com" /></div>
+        <div class="field"><label>备注 / 号名</label><input id="new-name" required placeholder="如 号12" /></div>
+        <div class="field"><label>登录邮箱（建议填写，用于号池显示与找回）</label><input id="new-email" type="email" placeholder="name@example.com" /></div>
       </div>
       <div class="field"><label>出口 IP</label>
         <select id="new-ip">${DEFAULT_PROXY_OPTIONS.map((o, i) =>
           `<option value="${esc(o.value)}" ${i === 0 ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>
       </div>
-      <button class="btn" type="submit" ${state.addBusy ? "disabled" : ""}>${state.addBusy ? "创建中…" : "创建并弹出登录"}</button>
+      <button class="btn" type="submit" ${state.addBusy ? "disabled" : ""}>${state.addBusy ? "创建中…" : "创建并打开远程登录"}</button>
     </form>
   </div>`;
 }
@@ -579,6 +591,12 @@ function renderAssign(): string {
 }
 
 function bindSidebarItems(): void {
+  document.querySelectorAll<HTMLElement>("[data-remote-login]").forEach(el => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      void openRemoteLogin(el.dataset.remoteLogin || "");
+    });
+  });
   document.querySelectorAll<HTMLElement>("[data-native]").forEach(el => {
     el.addEventListener("click", (ev) => { ev.stopPropagation(); void openNative(el.dataset.native!); });
   });
@@ -820,8 +838,10 @@ async function bindWorkbench(): Promise<void> {
       state.addBusy = false;
       state.addOpen = false;
       renderWorkbench();
-      toast(`已创建 ${actualName}，正在打开原生登录页…`);
-      await openNewAccountFast(newId, actualName);
+      toast(`已创建 ${actualName}：正在服务器打开登录页…`);
+      await refreshPoolMeta();
+      // 服务器上号：不弹本机原生窗口、不写本机 profile；直接打开远程登录页面（系统浏览器，不占本机内存）
+      void openRemoteLogin(newId);
     } catch (e) {
       state.addBusy = false;
       if (submit) { submit.disabled = false; submit.textContent = "创建并弹出登录"; }
@@ -943,8 +963,14 @@ async function ensureAutoTile(): Promise<void> {
    只有从多屏平铺切过来才需要 qiang_back 清掉平铺；从账号池单号切号时
    switch_account 自己会隐藏旧窗口，省掉一次往返，点哪个出哪个。 */
 async function openNative(id: string, directUuid = ""): Promise<void> {
-  const uuid = directUuid || localUuidFor(id);
-  if (!uuid) return toast("该号还未同步到本地，请先点左侧「刷新」");
+  let uuid = directUuid || localUuidFor(id);
+  if (!uuid) {
+    // 按需载入：首次打开才把该号号包导入本机（此时才会创建本地环境并占用本机内存）
+    const nm = state.windows.find(w => w.id === id)?.alias || id;
+    toast(`首次打开 ${nm}，正在载入到本机…`);
+    try { uuid = await ensureLocalAccount(id); } catch (e) { toast(`载入失败：${String(e)}`); return; }
+    if (!uuid) { toast("该号还没同步好，请稍后重试或点「刷新」"); return; }
+  }
   const seq = ++nativeOpenSeq;
   const wasTiled = state.tiled;
   state.activeId = id;
@@ -1155,26 +1181,90 @@ async function importLocalAccountBundle(): Promise<void> {
 
 /* 新建号后只导入这一个新号：不再整包重导、不再排队预热全部号。
    这是「点创建就立刻弹原生登录页」的关键路径。 */
-async function openNewAccountFast(newId: string, label: string): Promise<void> {
+/* 本地按需载入单个号：只有真正要打开该号原生窗口时才拉号包、建本地环境，
+   平时在原生池里上号/看号不碰本机内存。 */
+async function ensureLocalAccount(id: string): Promise<string> {
+  const bundleText = await invoke<string>("qiang_fetch_bundle_selected", { ids: [id] });
+  await invoke("qiang_import_bundle_text", { bundleText, passphrase: state.passphrase });
+  const [snap, assigned] = await Promise.all([
+    invoke<ManagerState>("get_manager_state"),
+    invoke<AssignedResult>("qiang_fetch_accounts"),
+  ]);
+  state.accounts = snap.accounts || [];
+  state.assigned = assigned.accounts || [];
+  await refreshPoolMeta();
+  return localUuidFor(id);
+}
+
+/* 只刷新号池/窗口/号包元数据，不导入本机 profile、不开本机 WebView2 */
+async function refreshPoolMeta(): Promise<void> {
   try {
-    const bundleText = await invoke<string>("qiang_fetch_bundle_selected", { ids: [newId] });
-    await invoke("qiang_import_bundle_text", { bundleText, passphrase: state.passphrase });
-    const [snap, assigned] = await Promise.all([
-      invoke<ManagerState>("get_manager_state"),
+    const [assigned, detail, windows] = await Promise.all([
       invoke<AssignedResult>("qiang_fetch_accounts"),
+      api("/api/muse/desktop-bundle"),
+      api("/api/muse/desktop-windows"),
     ]);
-    state.accounts = snap.accounts || [];
     state.assigned = assigned.accounts || [];
-    await refreshWindows();
-    const local = state.accounts.find(a => a.alias === newId || a.alias === label);
-    if (local?.uuid) {
-      await openNative(newId, local.uuid);
-      return;
-    }
+    state.bundleDetail = new Map((detail.accounts || []).map((a: any) => [String(a.id), a]));
+    state.windows = normalizeDisplayLabels((windows.windows || []).map(enrichWindow));
+    state.connected = Boolean(windows.connected);
+    renderWorkbench();
+  } catch { /* 下次刷新再补 */ }
+}
+
+/* 远程登录：在系统浏览器打开服务器上该号窗口的远程画面（不占本机客户端内存） */
+async function openRemoteLogin(id: string): Promise<void> {
+  if (!id) return;
+  try {
+    const res = await api(`/api/muse/remote-view?id=${encodeURIComponent(id)}`, "GET");
+    const url = String(res?.url || "");
+    if (!url) throw new Error("服务器没有返回远程登录地址");
+    await invoke("open_external_url", { url });
+    toast("已打开远程登录页：登录成功后自动同步到号池");
+    startRemoteWatch(id);
   } catch (e) {
-    // 快速路径失败时退回完整同步，保证一定能开出来
+    toast(`打开远程登录失败：${String(e)}`);
   }
-  await syncAccounts(newId);
+}
+
+/* 轮询服务器：远程窗口登录成功后自动把 Cookie 写回号池 */
+const remoteWatch = new Map<string, number>();
+let remoteWatchTimer: number | undefined;
+let remoteWatchBusy = false;
+
+function startRemoteWatch(id: string): void {
+  if (!id) return;
+  remoteWatch.set(id, Date.now() + 15 * 60 * 1000);
+  if (remoteWatchTimer === undefined) {
+    remoteWatchTimer = window.setInterval(() => { void pollRemoteWatchOnce(); }, 3000);
+  }
+  void pollRemoteWatchOnce();
+}
+
+async function pollRemoteWatchOnce(): Promise<void> {
+  if (remoteWatchBusy || !remoteWatch.size || !state.user) return;
+  remoteWatchBusy = true;
+  try {
+    for (const [id, until] of [...remoteWatch.entries()]) {
+      if (Date.now() > until) { remoteWatch.delete(id); continue; }
+      try {
+        const res = await api("/api/muse/remote-login-sync", "POST", { id });
+        if (res?.loggedIn) {
+          remoteWatch.delete(id);
+          const nm = state.windows.find(w => w.id === id)?.alias || String(res.name || id);
+          toast(`${nm} 远程登录成功，已同步到号池`);
+          await refreshPoolMeta();
+          break;
+        }
+      } catch { /* 下一轮再试 */ }
+    }
+  } finally {
+    remoteWatchBusy = false;
+    if (!remoteWatch.size && remoteWatchTimer !== undefined) {
+      window.clearInterval(remoteWatchTimer);
+      remoteWatchTimer = undefined;
+    }
+  }
 }
 
 /* 原生登录成功后自动识别：轮询尚未登录/缺邮箱的 Muse 号，
