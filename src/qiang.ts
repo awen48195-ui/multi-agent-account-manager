@@ -52,6 +52,7 @@ const state = {
   maximizedId: "",
   focusId: "",
   noteEdit: null as null | { id: string; value: string },
+  editAcc: null as null | { id: string; name: string; email: string; busy: boolean },
   updateCurrent: "",
   updateLatest: "",
   updateHas: false,
@@ -294,8 +295,11 @@ function quotaBarsHtml(q: any): string {
     (raw.remainPercent !== undefined ? 100 - Number(raw.remainPercent) : null) ??
     (String(raw.quotaText || raw.text || "").match(/(\d+(?:\.\d+)?)\s*%/) || [])[1]);
   const extraUsed = pct(raw.extraUsedPercent ?? null);
-  const freeLabel = String(raw.planLabel || "免费版");
-  const extraLabel = String(raw.extraLabel || "额外").replace(/的使用额度/, "额外");
+  const freeLabel = String(raw.planLabel || "免费版").replace(/版$/, "");
+  // "额外的使用额度" → "额外"（旧写法 replace 成 "额外" 会变成 "额外额外" 重复）
+  const extraLabel = String(raw.extraLabel || "额外")
+    .replace(/额外的?使用额度/g, "额外")
+    .replace(/额外的?额度/g, "额外");
   const reset = String(raw.planSubtext || raw.resetText || "");
   const extra = String(raw.extraValue || raw.extraRemainText || raw.extraRemain || "");
   const cell = (label: string, used: number | null, extraClass: string) => `
@@ -351,8 +355,8 @@ function enrichWindow(w: Win): Win {
   const acc = state.accounts.find((a) => a.providerId === "muse" && a.uuid === uuid);
   const assigned = state.assigned.find((a) => a.id === w.id);
   const detail = state.bundleDetail.get(String(w.id)) || {};
-  // 编号：优先号包 alias（号1/号2…），其次 bundle note/name，最后窗口名
-  const alias = acc?.alias || detail.name || (assigned as any)?.name || w.label || w.name || w.id;
+  // 编号/名称：优先服务端名称（改名后所有端立即生效），没有再退回本机旧别名
+  const alias = detail.name || (assigned as any)?.name || acc?.alias || w.name || w.id;
   // 出口：服务端已按上号时选的线路返回 exitIp/exitLabel，优先展示真实出口；
   // 老号包没有这些字段时，才退回解析代理地址（那是中继入口，不是真实出口）。
   const exitLine = String(detail.exitLine || w.exitLine || "");
@@ -414,14 +418,14 @@ function sideListHtml(): string {
     const detail = state.bundleDetail.get(String(w.id));
     const loggedIn = windowLoggedIn(w, detail);
     const needRemote = state.user?.role === "admin" && !loggedIn;
-    const statusTxt = w.email || (loggedIn ? "已登录 · 邮箱同步中" : "未登录 · 可远程登录");
+    const statusTxt = w.email || (loggedIn ? "已登录" : "未登录 · 可远程登录");
     return `
     <div class="acct-item ${state.activeId === w.id ? "active" : ""}" data-native="${esc(w.id)}" data-side="1">
       <div class="avatar">${esc(accountBadge(w))}</div>
       <div class="acct-main">
         <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(statusTxt)}</div>
         ${quotaBarsHtml(w.quota)}
-        <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button>${needRemote ? `<button type="button" class="card-refresh" data-remote-login="${esc(w.id)}" title="在浏览器打开服务器上的该号登录页（不占本机内存，登录后自动同步）">远程登录</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
+        <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button>${needRemote ? `<button type="button" class="card-refresh" data-remote-login="${esc(w.id)}" title="在浏览器打开服务器上的该号登录页（不占本机内存，登录后自动同步）">远程登录</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-refresh" data-rename="${esc(w.id)}" title="修改账号名称 / 邮箱（所有端同步）">改名</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
       </div>
     </div>`;
@@ -498,6 +502,18 @@ function renderWorkbench(): void {
         <div class="bundle-foot"><button type="button" class="btn" id="note-save">保存备注</button></div>
       </div>
     </div>` : ""}
+    ${state.editAcc ? `<div class="modal-mask" id="edit-mask">
+      <div class="modal-box" style="width:min(460px,92vw)">
+        <div class="modal-head"><b>编辑账号</b><button type="button" id="edit-cancel">×</button></div>
+        <div class="field"><label>账号名称（可自由改名，保存后所有端同步）</label>
+          <input id="edit-name" maxlength="24" value="${esc(state.editAcc.name)}" placeholder="如 美区号A" />
+        </div>
+        <div class="field"><label>登录邮箱（号池显示与成员同步用，可留空）</label>
+          <input id="edit-email" maxlength="120" value="${esc(state.editAcc.email)}" placeholder="name@example.com" />
+        </div>
+        <div class="bundle-foot"><button type="button" class="btn" id="edit-save" ${state.editAcc.busy ? "disabled" : ""}>${state.editAcc.busy ? "保存中…" : "保存"}</button></div>
+      </div>
+    </div>` : ""}
   </div>`;
   bindWorkbench();
   const sideList = document.querySelector<HTMLElement>(".side-list");
@@ -514,10 +530,12 @@ function tileHeaderHtml(w: Win, opts: { single?: boolean; maxBtn?: string } = {}
   const email = w.email || "";
   const ip = w.ip || w.exitIp || "";
   const uuid = localUuidFor(w.id);
+  const logged = windowLoggedIn(w);
+  const mailTxt = email || (logged ? "已登录 · 未填邮箱" : (opts.single ? "未登录 · 点远程登录" : "未绑定邮箱"));
   return `<div class="tile-label ${opts.single ? "single-label" : ""} ${state.focusId === w.id ? "focused" : ""}">
     <span class="tile-dot ${w.running ? "" : "idle"}"></span>
     <b class="tile-no" title="${esc(label)}">${esc(label)}</b>
-    <span class="tile-mail" title="${esc(email || "未绑定邮箱")}">${esc(email || (opts.single ? "未登录 · 在下方原生画面登录" : "未绑定邮箱"))}</span>
+    <span class="tile-mail" title="${esc(email || mailTxt)}">${esc(mailTxt)}</span>
     <span class="tile-ip" title="出口 IP">${esc(ip || "本地出口")}</span>
     <span class="tile-tag">Muse</span>
     <button type="button" data-reload-tile="${esc(uuid)}" title="重载此号原生画面">⟳ 刷新</button>
@@ -595,6 +613,18 @@ function bindSidebarItems(): void {
     el.addEventListener("click", (ev) => {
       ev.stopPropagation();
       void openRemoteLogin(el.dataset.remoteLogin || "");
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-rename]").forEach(el => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = el.dataset.rename || "";
+      const w = state.windows.find(x => x.id === id);
+      // 原生窗口会盖住弹窗，先收起
+      void invoke("qiang_back").catch(() => undefined);
+      state.editAcc = { id, name: w?.alias || w?.name || "", email: w?.email || "", busy: false };
+      renderWorkbench();
+      document.querySelector<HTMLInputElement>("#edit-name")?.focus();
     });
   });
   document.querySelectorAll<HTMLElement>("[data-native]").forEach(el => {
@@ -794,6 +824,14 @@ async function bindWorkbench(): Promise<void> {
     state.noteEdit = null;
     renderWorkbench();
     toast("备注已保存");
+  });
+  document.querySelector("#edit-cancel")?.addEventListener("click", () => { state.editAcc = null; renderWorkbench(); });
+  document.querySelector("#edit-mask")?.addEventListener("click", (ev) => {
+    if ((ev.target as HTMLElement | null)?.id === "edit-mask") { state.editAcc = null; renderWorkbench(); }
+  });
+  document.querySelector("#edit-save")?.addEventListener("click", () => { void saveAccountEdit(); });
+  document.querySelector<HTMLInputElement>("#edit-name")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); void saveAccountEdit(); }
   });
   document.querySelector("#add-account-btn")?.addEventListener("click", () => {
     // 学叠号器：先立刻渲染弹窗，原生画面收起放到后台，绝不阻塞点击
@@ -1134,6 +1172,28 @@ async function loadAssign(): Promise<void> {
       });
     });
   } catch (e) { area.innerHTML = `<div class="error">加载失败：${esc(String(e))}</div>`; }
+}
+
+/* 编辑账号名称 / 登录邮箱：写回服务器账号池（所有端同步），改名同时迁移服务器号包文件 */
+async function saveAccountEdit(): Promise<void> {
+  const edit = state.editAcc;
+  if (!edit || edit.busy) return;
+  const name = (document.querySelector<HTMLInputElement>("#edit-name")?.value || "").trim();
+  const email = (document.querySelector<HTMLInputElement>("#edit-email")?.value || "").trim();
+  if (!name) { toast("账号名称不能为空"); return; }
+  edit.busy = true;
+  const btn = document.querySelector<HTMLButtonElement>("#edit-save");
+  if (btn) { btn.disabled = true; btn.textContent = "保存中…"; }
+  try {
+    await api("/api/muse/account-update", "POST", { id: edit.id, name, email });
+    state.editAcc = null;
+    toast("已保存账号信息");
+    await refreshPoolMeta();
+  } catch (e) {
+    edit.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = "保存"; }
+    toast(`保存失败：${String(e)}`);
+  }
 }
 
 /* 删除号：同步删除上号器 profile、QiangAI 分配/绑定、本地登录环境 */
