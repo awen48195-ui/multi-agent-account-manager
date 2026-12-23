@@ -862,18 +862,6 @@ async function loadImage(id: string): Promise<void> {
   } catch (e) { toast(`画面加载失败：${String(e)}`); }
 }
 
-async function refreshWindows(): Promise<void> {
-  try {
-    const data = await api("/api/muse/desktop-windows");
-    state.windows = normalizeDisplayLabels((data.windows || []).map(enrichWindow));
-    state.connected = Boolean(data.connected);
-    // 刷新会重建原生窗口，先清掉平铺状态再重铺
-    state.tiled = false; state.activeId = "";
-    renderWorkbench();
-    if (state.tab === "overview") void ensureAutoTile();
-  } catch (e) { toast(`刷新失败：${String(e)}`); }
-}
-
 async function downloadBundle(ids: string[]): Promise<void> {
   try {
     const saved = await invoke<boolean>("qiang_save_bundle", { ids });
@@ -964,11 +952,14 @@ async function ensureAutoTile(): Promise<void> {
    switch_account 自己会隐藏旧窗口，省掉一次往返，点哪个出哪个。 */
 async function openNative(id: string, directUuid = ""): Promise<void> {
   let uuid = directUuid || localUuidFor(id);
-  if (!uuid) {
-    // 按需载入：首次打开才把该号号包导入本机（此时才会创建本地环境并占用本机内存）
-    const nm = state.windows.find(w => w.id === id)?.alias || id;
-    toast(`首次打开 ${nm}，正在载入到本机…`);
-    try { uuid = await ensureLocalAccount(id); } catch (e) { toast(`载入失败：${String(e)}`); return; }
+  const nm = state.windows.find(w => w.id === id)?.alias || id;
+  const localAcc0 = uuid ? state.accounts.find(a => a.uuid === uuid) : undefined;
+  const detail0 = state.bundleDetail.get(String(id));
+  const serverHasCookies = Boolean((detail0 as any)?.hasCookies);
+  // 本机没有该号 → 首次按需载入；本机未登录但号池已有登录态（如远程登录过）→ 只重导这一个号
+  if (!uuid || (localAcc0 && localAcc0.authState === "logged_out" && serverHasCookies)) {
+    toast(uuid ? `正在导入 ${nm} 的最新登录态…` : `首次打开 ${nm}，正在载入到本机…`);
+    try { uuid = await ensureLocalAccount(id, { force: Boolean(uuid) }); } catch (e) { toast(`载入失败：${String(e)}`); return; }
     if (!uuid) { toast("该号还没同步好，请稍后重试或点「刷新」"); return; }
   }
   const seq = ++nativeOpenSeq;
@@ -1029,6 +1020,13 @@ async function applyTile(): Promise<void> {
   const ordered = sortByAccountNo(state.windows);
   const start = state.tilePage * state.cols;
   const wins = ordered.slice(start, start + state.cols);
+  const missing = wins.filter(w => !localUuidFor(w.id));
+  if (missing.length) {
+    toast(`正在载入 ${missing.length} 个号的本机环境…`);
+    for (const w of missing) {
+      try { await ensureLocalAccount(w.id); } catch { /* 单个失败不影响其余平铺 */ }
+    }
+  }
   const uuids = wins.map(w => localUuidFor(w.id)).filter(Boolean);
   if (!uuids.length) return toast("没有可平铺的号");
   const cols = state.cols === 1 ? 1 : 2;
@@ -1158,32 +1156,17 @@ async function deleteAccount(id: string): Promise<void> {
   } catch (e) { toast(`删除失败：${String(e)}`); }
 }
 
-/* 重新导入服务器号包：创建/删除后本地 profile 必须跟着变，否则原生画面打不开 */
-async function importLocalAccountBundle(): Promise<void> {
-  if (!state.assigned.length) {
-    state.accounts = [];
-    state.bundleDetail = new Map();
-    return;
-  }
-  const bundle = await invoke<string>("qiang_fetch_bundle");
-  await invoke("import_sync_bundle", {
-    bundleJson: bundle, passphrase: state.passphrase,
-    includeProxy: true, includeFullConfig: false,
-  });
-  try {
-    const detail = await api("/api/muse/desktop-bundle");
-    state.bundleDetail = new Map((detail.accounts || []).map((a: any) => [String(a.id), a]));
-  } catch { state.bundleDetail = new Map(); }
-  const snapshot = await invoke<ManagerState>("get_manager_state");
-  state.accounts = snapshot.accounts || [];
-  if (snapshot.notice) toast(snapshot.notice);
-}
-
-/* 新建号后只导入这一个新号：不再整包重导、不再排队预热全部号。
-   这是「点创建就立刻弹原生登录页」的关键路径。 */
 /* 本地按需载入单个号：只有真正要打开该号原生窗口时才拉号包、建本地环境，
-   平时在原生池里上号/看号不碰本机内存。 */
-async function ensureLocalAccount(id: string): Promise<string> {
+   平时在原生池里上号/看号不碰本机内存。
+   已有本地有效登录态的号不再重导，避免服务器旧号包快照覆盖本机最新 Cookie。 */
+async function ensureLocalAccount(id: string, opts: { force?: boolean } = {}): Promise<string> {
+  if (!opts.force) {
+    const have = localUuidFor(id);
+    if (have) {
+      const localAcc = state.accounts.find(a => a.providerId === "muse" && a.uuid === have);
+      if (localAcc && localAcc.authState !== "logged_out") return have;
+    }
+  }
   const bundleText = await invoke<string>("qiang_fetch_bundle_selected", { ids: [id] });
   await invoke("qiang_import_bundle_text", { bundleText, passphrase: state.passphrase });
   const [snap, assigned] = await Promise.all([
@@ -1386,7 +1369,11 @@ async function syncAccounts(openId = ""): Promise<void> {
   try {
     const assigned = await invoke<AssignedResult>("qiang_fetch_accounts");
     state.assigned = assigned.accounts || [];
-    await importLocalAccountBundle();
+    // 启动/刷新时不再整包重导本地号包：整包导入会用服务器号包快照覆盖本机正在使用、
+    // 已由 Muse 轮换过的登录 Cookie，导致更新/重启后已登录的号被顶掉、要求重新登录。
+    // 本地已有的号沿用本机登录态；本机没有的号在第一次点开时按需导入（ensureLocalAccount）。
+    const localSnap = await invoke<ManagerState>("get_manager_state");
+    state.accounts = localSnap.accounts || [];
     // 只清掉服务端已不存在的本地旧号（例如重名残留的旧"号11"），
     // 否则同名账号会映射到旧 profile，打不开或登录状态错乱。
     const validUuids = new Set(state.assigned.map(a => a.uuid).filter(Boolean) as string[]);
@@ -1410,10 +1397,10 @@ async function syncAccounts(openId = ""): Promise<void> {
     state.tab = "pool";
     state.tilePage = 0;
     hideNativeViews();
-    await refreshWindows();
+    await refreshPoolMeta();
     ensureLoginWatcher();
     void pollMuseLoginOnce();
-    toast(`已同步 ${state.assigned.length} 个分配号`);
+    toast(`已同步 ${state.assigned.length} 个号`);
     window.setTimeout(() => {
       void checkQiangUpdate(true).then((r) => {
         if (r?.hasUpdate) toast(`发现新版本 v${r.latestVersion}，点右上角「更新」即可升级`);
@@ -1424,14 +1411,13 @@ async function syncAccounts(openId = ""): Promise<void> {
       let opened = false;
       for (let i = 0; i < 5; i++) {
         const win = state.windows.find(w => w.id === openId);
-        if (win && localUuidFor(win.id)) {
+        if (win) {
           await openNative(win.id);
           opened = true;
           break;
         }
         await new Promise<void>(r => setTimeout(r, 600));
-        if (i === 2) { try { await importLocalAccountBundle(); } catch {} }
-        await refreshWindows();
+        await refreshPoolMeta();
       }
       if (!opened) toast("新号已创建，请在账号池点它打开原生登录页");
     }
