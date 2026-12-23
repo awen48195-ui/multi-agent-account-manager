@@ -1215,13 +1215,21 @@ async function refreshPoolMeta(): Promise<void> {
 /* 远程登录：在系统浏览器打开服务器上该号窗口的远程画面（不占本机客户端内存） */
 async function openRemoteLogin(id: string): Promise<void> {
   if (!id) return;
+  startRemoteWatch(id);
+  let url = "";
+  let lastErr = "";
+  for (let i = 0; i < 15 && !url; i++) {
+    try {
+      const res = await api(`/api/muse/remote-view?id=${encodeURIComponent(id)}`, "GET");
+      url = String(res?.url || "");
+    } catch (e) { lastErr = String(e); }
+    // 新号刚创建时服务器还在分配屏幕/启动 Chrome，稍等重试
+    if (!url) await new Promise<void>(r => setTimeout(r, 1000));
+  }
+  if (!url) { toast(`打开远程登录失败：${lastErr || "服务器还没准备好远程窗口"}`); return; }
   try {
-    const res = await api(`/api/muse/remote-view?id=${encodeURIComponent(id)}`, "GET");
-    const url = String(res?.url || "");
-    if (!url) throw new Error("服务器没有返回远程登录地址");
     await invoke("open_external_url", { url });
     toast("已打开远程登录页：登录成功后自动同步到号池");
-    startRemoteWatch(id);
   } catch (e) {
     toast(`打开远程登录失败：${String(e)}`);
   }
