@@ -1249,8 +1249,24 @@ async function refreshPoolMeta(): Promise<void> {
     ]);
     state.assigned = assigned.accounts || [];
     state.bundleDetail = new Map((detail.accounts || []).map((a: any) => [String(a.id), a]));
-    state.windows = normalizeDisplayLabels((windows.windows || []).map(enrichWindow));
     state.connected = Boolean(windows.connected);
+    // 服务器改了出口线路（如改走出口A）时，同步更新本机账号记录的代理（不重导 Cookie、不重新登录）
+    for (const [id, d] of state.bundleDetail.entries()) {
+      const want = String((d as any)?.proxy || "");
+      if (!want) continue;
+      const uuid = localUuidFor(id);
+      if (!uuid) continue;
+      const acc = state.accounts.find(a => a.providerId === "muse" && a.uuid === uuid);
+      if (!acc || acc.proxyUrl === want) continue;
+      try {
+        const snap = await invoke<ManagerState>("rename_account", {
+          providerId: "muse", uuid, alias: "", proxyUrl: want,
+          timezone: null, proxyPoolId: null, proxyPoolNodeId: null, proxyViaRelay: null,
+        });
+        if (snap && Array.isArray(snap.accounts)) state.accounts = snap.accounts;
+      } catch { /* 单个失败下次刷新再试 */ }
+    }
+    state.windows = normalizeDisplayLabels((windows.windows || []).map(enrichWindow));
     renderWorkbench();
   } catch { /* 下次刷新再补 */ }
 }
