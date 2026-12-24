@@ -72,6 +72,7 @@ const state = {
   worksMember: "all",
   worksSearch: "",
   workThumbs: {} as Record<string, string>,
+  workDims: {} as Record<string, { w: number; h: number }>,
   workPreview: null as null | { id: string; kind: string; name: string; url?: string; loading?: boolean; error?: string },
   workEdit: null as null | { id: string; name: string; prompt: string; keywords: string; busy?: boolean },
 };
@@ -491,6 +492,9 @@ function bundlePickerHtml(): string {
 
 function renderWorkbench(): void {
   const prevSideScroll = document.querySelector<HTMLElement>(".side-list")?.scrollTop ?? 0;
+  const mainBefore = document.querySelector<HTMLElement>(".main");
+  const prevMainScroll = mainBefore?.scrollTop ?? 0;
+  const prevMainTab = mainBefore?.dataset.tab || "";
   clampTilePage();
   const wins = sortByAccountNo(state.windows);
   // 只有「账号池」tab 显示左侧账号池；多屏/添加/分配都铺满
@@ -499,7 +503,7 @@ function renderWorkbench(): void {
     ${topbar(topActions(), topControls())}
     <div class="body ${showSidebar ? "" : "no-sidebar"}">
       ${showSidebar ? sidebarHtml() : ""}
-      <div class="main ${state.tab === "overview" && state.tiled ? "tiled" : ""}">
+      <div class="main ${state.tab === "overview" && state.tiled ? "tiled" : ""}" data-tab="${state.tab}">
         ${state.tab === "overview" ? renderOverview(wins) : ""}
         ${state.tab === "pool" ? renderPool(wins) : ""}
         ${state.tab === "assign" ? renderAssign() : ""}
@@ -541,6 +545,8 @@ function renderWorkbench(): void {
   hydrateWorkThumbs();
   const sideList = document.querySelector<HTMLElement>(".side-list");
   if (sideList) sideList.scrollTop = prevSideScroll;
+  const mainAfter = document.querySelector<HTMLElement>(".main");
+  if (mainAfter && prevMainTab && prevMainTab === state.tab) mainAfter.scrollTop = prevMainScroll;
 }
 
 /* 信息栏网格与 Rust qiang_tile 的比例保持一致：左右各留 5/19px、顶栏下 104px、底部 24px，列宽按 1/2 列平分 */
@@ -712,6 +718,13 @@ async function bindWorkbench(): Promise<void> {
   // 每次 render 都会调用 bindWorkbench，窗口级监听必须去重，否则越切越卡
   if (workbenchKeydownHandler) window.removeEventListener("keydown", workbenchKeydownHandler);
   workbenchKeydownHandler = (ev: KeyboardEvent) => {
+    if (state.workPreview) {
+      if (ev.key === "Escape") { ev.preventDefault(); state.workPreview = null; renderWorkbench(); return; }
+      const inVideo = document.activeElement?.tagName === "VIDEO";
+      if (!inVideo && ev.key === "ArrowRight") { ev.preventDefault(); stepWorkPreview(1); }
+      else if (!inVideo && ev.key === "ArrowLeft") { ev.preventDefault(); stepWorkPreview(-1); }
+      return;
+    }
     if (state.tab !== "overview" || tilePageCount() <= 1) return;
     if (ev.key === "ArrowRight") void cycleTile(1);
     else if (ev.key === "ArrowLeft") void cycleTile(-1);
@@ -1346,8 +1359,8 @@ async function pollRemoteWatchOnce(): Promise<void> {
         if (res?.loggedIn) {
           remoteWatch.delete(id);
           const nm = state.windows.find(w => w.id === id)?.alias || String(res.name || id);
+          await applyRemoteLogin(id);
           toast(`${nm} 远程登录成功，已同步到号池`);
-          await refreshPoolMeta();
           break;
         }
       } catch { /* 下一轮再试 */ }
@@ -1361,11 +1374,29 @@ async function pollRemoteWatchOnce(): Promise<void> {
   }
 }
 
+/* 远程登录成功（服务器号包已更新）：本机已有该号环境时立刻导入最新 Cookie，
+   若正开着该号的原生窗口（还停在登录页）就重载一次，直接进入已登录画面。 */
+async function applyRemoteLogin(id: string): Promise<void> {
+  const uuid0 = localUuidFor(id);
+  if (uuid0) {
+    try {
+      await ensureLocalAccount(id, { force: true });
+      if (state.activeId === id) {
+        const uuid = localUuidFor(id) || uuid0;
+        try { await invoke("qiang_reload_tile", { providerId: "muse", uuid }); } catch { /* 下次点开也能直接进 */ }
+      }
+    } catch { /* 导入失败不阻断号池刷新；点开该号时会按需重导 */ }
+  }
+  await refreshPoolMeta();
+}
+
 /* 原生登录成功后自动识别：轮询尚未登录/缺邮箱的 Muse 号，
    探测 WebView2 里的 hatch_sess Cookie → 取邮箱与额度 → 回传号池 → 原地刷新侧栏。 */
 const loginDone = new Set<string>();
 const loginInFlight = new Set<string>();
 const loginTries = new Map<string, number>();
+const remoteRepairAt = new Map<string, number>();
+const remoteRepairCount = new Map<string, number>();
 let loginWatchTimer: number | undefined;
 let loginPollBusy = false;
 
@@ -1391,8 +1422,9 @@ async function pollMuseLoginOnce(): Promise<void> {
     const candidates = state.accounts.filter((acc) => {
       if (acc.providerId !== "muse" || !acc.uuid) return false;
       if (loginDone.has(acc.uuid) || loginInFlight.has(acc.uuid)) return false;
-      if ((loginTries.get(acc.uuid) || 0) >= 45) return false;
       const assigned = state.assigned.find((a) => a.uuid === acc.uuid);
+      const isActive = Boolean(assigned && state.activeId === assigned.id);
+      if ((loginTries.get(acc.uuid) || 0) >= (isActive ? 400 : 45)) return false;
       const detail = assigned ? state.bundleDetail.get(String(assigned.id)) : null;
       const missingServer = !detail || !detail.email;
       return acc.authState !== "authenticated" || missingServer;
@@ -1446,6 +1478,23 @@ async function pollMuseLoginOnce(): Promise<void> {
           }
         } else {
           loginTries.set(acc.uuid, (loginTries.get(acc.uuid) || 0) + 1);
+          // 本机窗口仍停在登录页，但服务器号包已有登录态（例如刚在远程登录页登录成功）：
+          // 自动重导该号最新 Cookie 并重载当前原生窗口，避免一直卡在登录画面。
+          const assignedId = state.assigned.find((a) => a.uuid === acc.uuid)?.id || "";
+          const detailNow = assignedId ? state.bundleDetail.get(String(assignedId)) : null;
+          if (assignedId && state.activeId === assignedId && detailNow && (detailNow as any).hasCookies) {
+            const last = remoteRepairAt.get(assignedId) || 0;
+            const cnt = remoteRepairCount.get(assignedId) || 0;
+            if (cnt < 3 && Date.now() - last > 15000) {
+              remoteRepairAt.set(assignedId, Date.now());
+              remoteRepairCount.set(assignedId, cnt + 1);
+              try {
+                await ensureLocalAccount(assignedId, { force: true });
+                try { await invoke("qiang_reload_tile", { providerId: "muse", uuid: acc.uuid }); } catch { /* ignore */ }
+                loginTries.set(acc.uuid, 0);
+              } catch { /* 下轮再试 */ }
+            }
+          }
         }
       } catch {
         loginTries.set(acc.uuid, (loginTries.get(acc.uuid) || 0) + 1);
@@ -1541,8 +1590,8 @@ function renderWorks(): string {
     const isRef = workKindGroup(w.kind) === "ref";
     const ph = isVideo ? "▶ 视频" : (isRef ? "参考素材" : "图片");
     return `<div class="work-card" data-work-card="${esc(w.id)}">
-      <div class="work-thumb" data-work-open="${esc(w.id)}" title="点击预览">
-        ${thumb ? `<img src="${thumb}" alt="" />` : `<span class="work-thumb-ph">${ph}</span>`}${workBadgeHtml(w)}
+      <div class="work-thumb" data-work-open="${esc(w.id)}" data-work-thumb="${esc(w.id)}"${workRatioStyle(w.id)} title="点击查看完整画面">
+        ${thumb ? `<img src="${thumb}" alt="" draggable="false" />` : `<span class="work-thumb-ph">${ph}</span>`}${workBadgeHtml(w)}<span class="work-view-hint">点击查看</span>
       </div>
       <div class="work-info">
         <div class="work-name" title="${esc(w.name)}">${esc(w.name)}</div>
@@ -1550,8 +1599,8 @@ function renderWorks(): string {
         <div class="work-prompt" title="${esc(w.prompt || "（无提示词）")}">${esc(w.prompt || "（无提示词）")}</div>
         ${w.keywords && w.keywords.length ? `<div class="work-tags">${w.keywords.slice(0, 8).map((k) => `<span>${esc(k)}</span>`).join("")}</div>` : ""}
         <div class="work-actions">
-          <button type="button" class="wbtn" data-work-open="${esc(w.id)}">预览</button>
-          <button type="button" class="wbtn primary" data-work-download="${esc(w.id)}">下载到电脑</button>
+          <button type="button" class="wbtn primary" data-work-open="${esc(w.id)}">查看</button>
+          <button type="button" class="wbtn" data-work-download="${esc(w.id)}">下载到电脑</button>
           ${w.canManage ? `<button type="button" class="wbtn" data-work-edit="${esc(w.id)}">改名/改提示词</button><button type="button" class="wbtn danger" data-work-del="${esc(w.id)}">删除</button>` : ""}
         </div>
       </div>
@@ -1561,7 +1610,7 @@ function renderWorks(): string {
     ? "正在读取成品库…"
     : "成品库还是空的：在原生池打开号，在 Muse 里点保存/下载（或上传参考素材），成品就会出现在这里，并同步到任务中心。";
   return `<div class="works-head">
-      <div><b>成品库</b><span class="works-sub">全员成品可见 · 成员只能改自己的 · 管理员可管理全部</span></div>
+      <div class="works-title"><b>成品库</b><span class="works-sub">全员成品可见 · 成员只能改自己的 · 管理员可管理全部</span></div>
       <div class="works-tools">
         <input id="works-search" type="search" placeholder="搜索名称 / 提示词 / 关键词 / 成员…" value="${esc(state.worksSearch)}" />
         <select id="works-member"><option value="all">全部成员</option>${members.map((m) => `<option value="${esc(m)}" ${state.worksMember === m ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
@@ -1571,18 +1620,80 @@ function renderWorks(): string {
     <div class="works-kinds">${kinds.map(([k, label]) => `<button type="button" class="wtab ${state.worksKind === k ? "active" : ""}" data-work-kind="${k}">${label}</button>`).join("")}<span class="works-count">共 ${list.length} 个</span></div>
     ${list.length ? `<div class="works-grid">${cards}</div>` : `<div class="works-empty">${state.works.length ? "没有匹配的成品" : emptyText}</div>`}`;
 }
+function workRatioStyle(id: string): string {
+  const d = state.workDims[id];
+  if (!d || !d.w || !d.h) return "";
+  const r = Math.min(2, Math.max(0.5, d.w / d.h));
+  return ` style="aspect-ratio:${r.toFixed(4)}"`;
+}
 function workPreviewHtml(): string {
   const p = state.workPreview;
   if (!p) return "";
-  const body = p.url
-    ? (isWorkVideo(p.kind)
-      ? `<video src="${p.url}" controls autoplay playsinline style="max-width:100%;max-height:68vh;background:#000;border-radius:8px"></video>`
-      : `<img src="${p.url}" alt="" style="max-width:100%;max-height:68vh;border-radius:8px" />`)
-    : (p.loading ? `<div class="works-empty">正在加载预览…</div>` : `<div class="works-empty">${esc(p.error || "预览失败")}</div>`);
-  return `<div class="modal-mask" id="work-preview-mask"><div class="modal-box" style="width:min(900px,94vw)">
-    <div class="modal-head"><b>${esc(p.name)}</b><button type="button" id="work-preview-close">×</button></div>
-    <div style="display:grid;place-items:center;padding:6px 0">${body}</div>
-  </div></div>`;
+  const w = state.works.find((x) => x.id === p.id);
+  const list = filteredWorks();
+  const idx = list.findIndex((x) => x.id === p.id);
+  const prevId = idx > 0 ? list[idx - 1].id : "";
+  const nextId = idx >= 0 && idx < list.length - 1 ? list[idx + 1].id : "";
+  const isVideo = isWorkVideo(p.kind);
+  const isRef = workKindGroup(p.kind) === "ref";
+  const poster = state.workThumbs[p.id] || "";
+  let body = "";
+  if (p.url) {
+    body = isVideo
+      ? `<video class="wp-media" src="${p.url}"${poster ? ` poster="${poster}"` : ""} controls autoplay loop muted playsinline preload="auto"></video>`
+      : `<img class="wp-media" src="${p.url}" alt="" draggable="false" />`;
+  } else if (p.loading) {
+    body = `<div class="wp-loading">${poster ? `<img class="wp-poster" src="${poster}" alt="" />` : ""}<div class="wp-spin"><i></i><em>正在加载${isVideo ? "视频" : "图片"}…</em></div></div>`;
+  } else {
+    body = `<div class="wp-loading"><div class="wp-spin"><em>${esc(p.error || "预览失败")}</em></div></div>`;
+  }
+  const nav = `${prevId ? `<button type="button" class="wp-nav prev" id="wp-prev" title="上一个（←）">‹</button>` : ""}${nextId ? `<button type="button" class="wp-nav next" id="wp-next" title="下一个（→）">›</button>` : ""}`;
+  const chips = `${isVideo ? `<span class="wp-chip">视频</span>` : `<span class="wp-chip">图片</span>`}${isRef ? `<span class="wp-chip ref">参考素材</span>` : ""}`;
+  const prompt = w?.prompt || "";
+  const kws = w?.keywords || [];
+  return `<div class="wp-mask" id="work-preview-mask">
+    <div class="wp-box" id="work-preview-box">
+      <div class="wp-head">
+        <div class="wp-title">${chips}<span title="${esc(p.name)}">${esc(p.name)}</span>${idx >= 0 ? `<span class="wp-idx">${idx + 1} / ${list.length}</span>` : ""}</div>
+        <div class="wp-head-actions">
+          <button type="button" class="wp-hbtn" data-work-download="${esc(p.id)}">下载到电脑</button>
+          ${w?.canManage ? `<button type="button" class="wp-hbtn" data-work-edit="${esc(p.id)}">改名/改提示词</button><button type="button" class="wp-hbtn danger" data-work-del="${esc(p.id)}">删除</button>` : ""}
+          <button type="button" class="wp-close" id="work-preview-close" title="关闭（Esc）">×</button>
+        </div>
+      </div>
+      <div class="wp-body">
+        <div class="wp-stage">${body}${nav}</div>
+        <div class="wp-side">
+          <div>
+            <div class="wp-sec-title">提示词 / 关键词信息</div>
+            <div class="wp-prompt">${prompt ? esc(prompt) : "（无提示词）"}</div>
+          </div>
+          ${kws.length ? `<div><div class="wp-sec-title">关键词</div><div class="wp-kw">${kws.map((k) => `<span>${esc(k)}</span>`).join("")}</div></div>` : ""}
+          <div>
+            <div class="wp-sec-title">信息</div>
+            <div class="wp-meta">
+              <span>所属成员</span><b>${esc(w?.ownerName || "成员")}</b>
+              <span>来源</span><b>${esc(w ? workOriginLabel(w.origin, w.kind) : "成品库")}</b>
+              <span>类型</span><b>${isVideo ? "视频" : "图片"}${isRef ? " · 参考素材" : ""}</b>
+              <span>大小</span><b>${esc(workSize(w?.size || 0))}</b>
+              <span>时间</span><b>${esc(workTime(w?.createdAt || ""))}</b>
+            </div>
+          </div>
+          <div class="wp-side-actions"><div class="wp-tip">画面按原始比例完整显示（不裁剪）。点「下载到电脑」可把原片保存到本机指定目录。</div></div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+function stepWorkPreview(dir: -1 | 1): void {
+  const p = state.workPreview;
+  if (!p) return;
+  const list = filteredWorks();
+  const idx = list.findIndex((x) => x.id === p.id);
+  if (idx < 0) return;
+  const next = list[idx + dir];
+  if (!next) return;
+  void openWorkPreview(next.id);
 }
 function workEditHtml(): string {
   const e = state.workEdit;
@@ -1596,20 +1707,36 @@ function workEditHtml(): string {
   </div></div>`;
 }
 const workThumbLoading = new Set<string>();
+const WORK_THUMB_MAX = 6;
+function applyWorkThumb(w: Work, url: string): void {
+  const cards = document.querySelectorAll<HTMLElement>("[data-work-thumb]");
+  for (const el of Array.from(cards)) {
+    if (el.dataset.workThumb !== w.id) continue;
+    el.innerHTML = `<img src="${url}" alt="" draggable="false" />${workBadgeHtml(w)}<span class="work-view-hint">点击查看</span>`;
+    const d = state.workDims[w.id];
+    if (d) el.style.aspectRatio = `${Math.min(2, Math.max(0.5, d.w / d.h)).toFixed(4)}`;
+  }
+}
 function hydrateWorkThumbs(): void {
   if (state.tab !== "works") return;
-  const pending = filteredWorks().filter((w) => !state.workThumbs[w.id] && !workThumbLoading.has(w.id)).slice(0, 60);
+  const slots = WORK_THUMB_MAX - workThumbLoading.size;
+  if (slots <= 0) return;
+  const pending = filteredWorks().filter((w) => !state.workThumbs[w.id] && !workThumbLoading.has(w.id)).slice(0, slots);
   for (const w of pending) {
     workThumbLoading.add(w.id);
     invoke<string>("qiang_asset_data", { assetId: w.id, width: 480 }).then((url) => {
       state.workThumbs[w.id] = url;
-      const cards = document.querySelectorAll<HTMLElement>("[data-work-card]");
-      for (const card of Array.from(cards)) {
-        if (card.dataset.workCard !== w.id) continue;
-        const thumb = card.querySelector<HTMLElement>(".work-thumb");
-        if (thumb) thumb.innerHTML = `<img src="${url}" alt="" />${workBadgeHtml(w)}`;
-      }
-    }).catch(() => undefined).finally(() => { workThumbLoading.delete(w.id); });
+      const probe = new Image();
+      probe.onload = () => {
+        if (probe.naturalWidth && probe.naturalHeight) state.workDims[w.id] = { w: probe.naturalWidth, h: probe.naturalHeight };
+        applyWorkThumb(w, url);
+      };
+      probe.onerror = () => applyWorkThumb(w, url);
+      probe.src = url;
+    }).catch(() => undefined).finally(() => {
+      workThumbLoading.delete(w.id);
+      hydrateWorkThumbs();
+    });
   }
 }
 async function openWorkPreview(id: string): Promise<void> {
@@ -1715,6 +1842,7 @@ function bindWorksUi(): void {
       const w = state.works.find((x) => x.id === el.dataset.workEdit);
       if (!w) return;
       state.workEdit = { id: w.id, name: w.name, prompt: w.prompt || "", keywords: (w.keywords || []).join("、"), busy: false };
+      if (state.workPreview) state.workPreview = null;
       renderWorkbench();
     });
   });
@@ -1725,6 +1853,8 @@ function bindWorksUi(): void {
   document.querySelector("#work-preview-mask")?.addEventListener("click", (ev) => {
     if ((ev.target as HTMLElement | null)?.id === "work-preview-mask") { state.workPreview = null; renderWorkbench(); }
   });
+  document.querySelector("#wp-prev")?.addEventListener("click", (ev) => { ev.stopPropagation(); stepWorkPreview(-1); });
+  document.querySelector("#wp-next")?.addEventListener("click", (ev) => { ev.stopPropagation(); stepWorkPreview(1); });
   document.querySelector("#work-edit-cancel")?.addEventListener("click", () => { state.workEdit = null; renderWorkbench(); });
   document.querySelector("#work-edit-mask")?.addEventListener("click", (ev) => {
     if ((ev.target as HTMLElement | null)?.id === "work-edit-mask") { state.workEdit = null; renderWorkbench(); }
