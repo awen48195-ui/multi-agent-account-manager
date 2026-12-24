@@ -1854,8 +1854,8 @@ function bindWorksUi(): void {
 
 /* ================= 原生池自动保存到成品库（成员点 Muse 保存/下载 或 上传参考素材时入库） ================= */
 const CHAT_AGENT_JS = String.raw`(() => {
-  if (window.__qaiAgent === 5) return 'ok';
-  window.__qaiAgent = 5;
+  if (window.__qaiAgent === 6) return 'ok';
+  window.__qaiAgent = 6;
   window.__qaiEvents = [];
   window.__qaiRefs = {};
   window.__qaiCtx = { itemIndex: -1, prompt: '', at: 0 };
@@ -1863,6 +1863,7 @@ const CHAT_AGENT_JS = String.raw`(() => {
   window.__qaiBlob = null;
   window.__qaiB64 = '';
   window.__qaiMeta = {};
+  window.__qaiPrompt = '';
   const msgs = () => Array.from(document.querySelectorAll('[role="log"] [data-message-item]'));
   const inputPrompt = () => {
     try {
@@ -1898,8 +1899,21 @@ const CHAT_AGENT_JS = String.raw`(() => {
   };
   const qaiPromptFromText = (t) => {
     if (!t) return '';
-    const m = String(t).match(/(?:视频)?提示词\s*(?:如下|是|为)?\s*[:：]?\s*([\s\S]+)/i) || String(t).match(/\bprompt\s*[:：]\s*([\s\S]+)/i);
-    if (m && m[1] && m[1].trim().length >= 12) return m[1].trim();
+    const s = String(t);
+    const res = [
+      /(?:这版(?:的)?)?(?:视频)?(?:生成)?提示词\s*(?:[（(][^）)\n]{0,12}[）)])?\s*(?:如下|是|为)?\s*[:：]\s*([\s\S]+)/i,
+      /\b(?:video\s+)?prompt\b\s*(?:\([^)\n]{0,12}\))?\s*[:：]\s*([\s\S]+)/i,
+      /(?:这版(?:的)?)?(?:视频)?提示词\s*(?:如下|是|为)\s*[:：]?\s*([\s\S]+)/i,
+    ];
+    for (const re of res) {
+      const m = s.match(re);
+      if (!m || !m[1]) continue;
+      let lines = String(m[1]).split(/\n+/).map((x) => x.trim());
+      const ui = /^(展开全部|展开|收起|复制|复制文本|分享|保存|下载|重做|重新生成|更多|编辑|朗读|赞|踩|复制回复|播放|暂停)$/;
+      while (lines.length && (!lines[lines.length - 1] || ui.test(lines[lines.length - 1]))) lines.pop();
+      let v = lines.join('\n').replace(/\s*(展开全部|收起)\s*$/g, '').trim();
+      if (v.length >= 12) return v;
+    }
     return '';
   };
   const qaiVideoPromptFor = (item) => {
@@ -2032,6 +2046,22 @@ const CHAT_AGENT_JS = String.raw`(() => {
           }
         }
         if (!item) throw new Error('没找到成品所在的消息');
+        // Muse 长回复默认折叠（“展开全部”），先展开再取视频提示词；随后记录到页面变量供客户端读取
+        try {
+          const listP = msgs();
+          const i0 = listP.indexOf(item);
+          const turnEls = [item];
+          for (let k = i0 - 1; k >= 0; k--) {
+            const el = listP[k];
+            if (String(el.getAttribute('data-message-role') || '').toLowerCase() === 'user') break;
+            turnEls.push(el);
+          }
+          for (const el of turnEls) {
+            const more = Array.from(el.querySelectorAll('button,a,[role="button"]')).find((x) => /^(展开全部|展开|查看全部|显示更多|Show more|Read more)$/i.test(String(x.innerText || '').trim()) && x.getBoundingClientRect().width > 0);
+            if (more) { more.click(); await sleep(350); break; }
+          }
+        } catch (_) {}
+        try { window.__qaiPrompt = qaiVideoPromptFor(item); } catch (_) { window.__qaiPrompt = ''; }
         let src = ''; let isVideo = false; let duration = 0;
         const v = item.querySelector('video');
         if (v && (v.currentSrc || v.src)) { src = v.currentSrc || v.src; isVideo = true; duration = Number(v.duration) || 0; }
@@ -2178,7 +2208,10 @@ async function handleChatEvent(accountId: string, uuid: string, ev: any): Promis
       const meta = await waitChatJob(uuid);
       const b64 = await readChatB64(uuid);
       const userPrompt = String(ev.prompt || "").slice(0, 2000);
-      const videoPrompt = String(ev.videoPrompt || "").slice(0, 2800);
+      let livePrompt = "";
+      try { livePrompt = String(await chatEval(uuid, "String(window.__qaiPrompt || '')") || "").slice(0, 2800); } catch { livePrompt = ""; }
+      const evPrompt = String(ev.videoPrompt || "").slice(0, 2800);
+      const videoPrompt = livePrompt.length >= evPrompt.length ? livePrompt : evPrompt;
       // 优先用 Muse 写出的视频提示词；同时保留用户需求（不含重复内容时）
       let prompt = videoPrompt || userPrompt;
       if (videoPrompt && userPrompt && !videoPrompt.includes(userPrompt) && !userPrompt.includes(videoPrompt)) {
@@ -2196,7 +2229,7 @@ async function handleChatEvent(accountId: string, uuid: string, ev: any): Promis
   } catch (e) {
     toast(`保存到成品库失败：${String(e)}`);
   } finally {
-    try { await chatEval(uuid, "window.__qaiBlob=null;window.__qaiB64='';window.__qaiJob=null;'ok'"); } catch { /* ignore */ }
+    try { await chatEval(uuid, "window.__qaiBlob=null;window.__qaiB64='';window.__qaiJob=null;window.__qaiPrompt='';'ok'"); } catch { /* ignore */ }
   }
 }
 
