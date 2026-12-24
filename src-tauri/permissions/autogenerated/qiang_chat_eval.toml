@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-qiang-chat-eval"
+description = "Enables the qiang_chat_eval command without any pre-configured scope."
+commands.allow = ["qiang_chat_eval"]
+
+[[permission]]
+identifier = "deny-qiang-chat-eval"
+description = "Denies the qiang_chat_eval command without any pre-configured scope."
+commands.deny = ["qiang_chat_eval"]

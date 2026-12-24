@@ -4843,6 +4843,48 @@ impl SessionManager {
     result
   }
 
+  /// 成品库/自动保存：在该号原生 WebView2 页面里执行一段脚本，返回字符串结果。
+  #[cfg(windows)]
+  pub async fn qiang_eval_in_account(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    uuid: &str,
+    js: &str,
+  ) -> Result<String, String> {
+    let uuid = normalize_uuid(uuid).ok_or_else(|| "账号标识无效".to_string())?;
+    let key = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: uuid.clone(),
+    };
+    let webview = {
+      let locked = self.inner.lock().await;
+      locked
+        .warm_pool
+        .get(&key)
+        .and_then(|entry| app.get_webview(&entry.webview_label))
+    };
+    let Some(wv) = webview else {
+      return Err("该号原生窗口未打开".to_string());
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let tx_cell = Arc::new(std::sync::Mutex::new(Some(tx)));
+    let tx_inner = Arc::clone(&tx_cell);
+    wv.eval_with_callback(js, move |raw| {
+      if let Some(sender) = tx_inner.lock().unwrap().take() {
+        let _ = sender.send(raw);
+      }
+    })
+    .map_err(|e| format!("执行页面脚本失败：{e}"))?;
+    let raw = tokio::time::timeout(std::time::Duration::from_millis(15000), rx)
+      .await
+      .map_err(|_| "执行页面脚本超时".to_string())?
+      .map_err(|e| e.to_string())?;
+    match serde_json::from_str::<String>(&raw) {
+      Ok(inner) => Ok(inner),
+      Err(_) => Ok(raw),
+    }
+  }
+
   /// 账号池专用：检查某个 Muse 号是否已在原生画面登录成功。
   /// 读 WebView2 里的真实 Cookie（hatch_sess）+ 页面身份 + 协议额度；
   /// 成功后同步更新本地账号登录态/额度，并把 Cookie/邮箱/额度交给前端回传号池。

@@ -247,6 +247,18 @@ async fn qiang_probe_account(
   mgr.qiang_probe_login(&app, &uuid).await
 }
 
+/// 成品库：在该号原生 WebView2 页面里执行 JS 并返回字符串（自动保存/抓成品用）。
+#[cfg(windows)]
+#[tauri::command]
+async fn qiang_chat_eval(
+  app: tauri::AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  uuid: String,
+  js: String,
+) -> Result<String, String> {
+  mgr.qiang_eval_in_account(&app, &uuid, &js).await
+}
+
 /// 账号池会员端一键更新：查询线上最新安装包版本。
 #[cfg(windows)]
 fn qiang_version_parts(raw: &str) -> Vec<u64> {
@@ -420,12 +432,23 @@ async fn qiang_api(
   }
   let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
   let url = format!("{base}{path}");
-  let mut req = if method.eq_ignore_ascii_case("POST") {
-    let mut r = client.post(url);
-    if let Some(b) = body.as_ref() { r = r.body(b.clone()).header(reqwest::header::CONTENT_TYPE, "application/json"); }
-    r
-  } else {
-    client.get(url)
+  let mut req = match method.to_uppercase().as_str() {
+    "POST" => {
+      let mut r = client.post(url);
+      if let Some(b) = body.as_ref() { r = r.body(b.clone()).header(reqwest::header::CONTENT_TYPE, "application/json"); }
+      r
+    }
+    "PATCH" => {
+      let mut r = client.patch(url);
+      if let Some(b) = body.as_ref() { r = r.body(b.clone()).header(reqwest::header::CONTENT_TYPE, "application/json"); }
+      r
+    }
+    "DELETE" => {
+      let mut r = client.delete(url);
+      if let Some(b) = body.as_ref() { r = r.body(b.clone()).header(reqwest::header::CONTENT_TYPE, "application/json"); }
+      r
+    }
+    _ => client.get(url),
   };
   req = req.header(reqwest::header::COOKIE, cookie);
   let response = req.send().await.map_err(|e| format!("请求失败：{e}"))?;
@@ -464,6 +487,88 @@ async fn qiang_wall_jpg(
   let bytes = response.bytes().await.map_err(|e| e.to_string())?;
   let b64 = base64::engine::general_purpose::STANDARD.encode(bytes.as_ref());
   Ok(format!("data:image/jpeg;base64,{b64}"))
+}
+
+/// 成品库：带登录 Cookie 拉取资产数据，返回 data URL 供预览/缩略图显示。
+#[tauri::command]
+async fn qiang_asset_data(
+  state: State<'_, Arc<QiangSessionState>>,
+  asset_id: String,
+  width: Option<u32>,
+) -> Result<String, String> {
+  use base64::Engine;
+  if !asset_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+    return Err("素材标识无效".to_string());
+  }
+  let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
+  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let mut url = format!("{base}/api/assets/{asset_id}/media");
+  if let Some(w) = width { url.push_str(&format!("?w={w}")); }
+  let response = client.get(url).header(reqwest::header::COOKIE, cookie)
+    .send().await.map_err(|e| format!("读取成品失败：{e}"))?;
+  let status = response.status();
+  if !status.is_success() {
+    let text = response.text().await.unwrap_or_default();
+    return Err(qiang_http_error(status, &text));
+  }
+  let ct = response.headers().get(reqwest::header::CONTENT_TYPE)
+    .and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream")
+    .split(';').next().unwrap_or("application/octet-stream").trim().to_string();
+  let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+  if bytes.len() > 48 * 1024 * 1024 {
+    return Err("文件较大，请直接点「下载到电脑」".to_string());
+  }
+  let b64 = base64::engine::general_purpose::STANDARD.encode(bytes.as_ref());
+  Ok(format!("data:{ct};base64,{b64}"))
+}
+
+/// 成品库：把资产下载到用户选择的电脑目录（原片不裁剪）。
+#[tauri::command]
+async fn qiang_asset_download(
+  state: State<'_, Arc<QiangSessionState>>,
+  asset_id: String,
+  directory: String,
+  file_name: Option<String>,
+) -> Result<String, String> {
+  if !asset_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+    return Err("素材标识无效".to_string());
+  }
+  let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
+  let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
+  let dir = std::path::PathBuf::from(directory.trim());
+  if !dir.is_absolute() {
+    return Err("保存目录无效".to_string());
+  }
+  std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败：{e}"))?;
+  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let url = format!("{base}/api/assets/{asset_id}/media?download=1&trim=0");
+  let response = client.get(url).header(reqwest::header::COOKIE, cookie)
+    .send().await.map_err(|e| format!("下载失败：{e}"))?;
+  let status = response.status();
+  if !status.is_success() {
+    let text = response.text().await.unwrap_or_default();
+    return Err(qiang_http_error(status, &text));
+  }
+  let bytes = response.bytes().await.map_err(|e| format!("读取文件失败：{e}"))?;
+  let raw_name = file_name.unwrap_or_default();
+  let cleaned: String = raw_name.chars().map(|c| {
+    if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\n' | '\r' | '\t') { '_' } else { c }
+  }).collect();
+  let cleaned = cleaned.trim().trim_matches('.').to_string();
+  let fallback = format!("asset-{}.mp4", &asset_id[..asset_id.len().min(8)]);
+  let base_name = if cleaned.is_empty() { fallback } else { cleaned };
+  let p = std::path::Path::new(&base_name);
+  let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("asset").to_string();
+  let ext = p.extension().and_then(|s| s.to_str()).map(|s| format!(".{s}")).unwrap_or_default();
+  let mut target = dir.join(&base_name);
+  let mut n = 1;
+  while target.exists() && n < 500 {
+    target = dir.join(format!("{stem} ({n}){ext}"));
+    n += 1;
+  }
+  std::fs::write(&target, &bytes).map_err(|e| format!("写入文件失败：{e}"))?;
+  Ok(target.to_string_lossy().to_string())
 }
 
 /// 把 N 个号以原生 WebView2 平铺到主窗口（1/2/4 分屏）。
@@ -4619,6 +4724,8 @@ pub fn run() {
       qiang_logout,
       qiang_api,
       qiang_wall_jpg,
+      qiang_asset_data,
+      qiang_asset_download,
       #[cfg(desktop)]
       qiang_save_bundle,
       #[cfg(desktop)]
@@ -4629,6 +4736,8 @@ pub fn run() {
       qiang_fetch_bundle_selected,
       #[cfg(windows)]
       qiang_probe_account,
+      #[cfg(windows)]
+      qiang_chat_eval,
       #[cfg(windows)]
       qiang_check_update,
       #[cfg(windows)]

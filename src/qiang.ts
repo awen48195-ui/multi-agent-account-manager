@@ -12,10 +12,17 @@ type ManagerState = { accounts: LocalAccount[]; notice?: string | null };
 type Win = {
   id: string; name: string; label: string; running: boolean;
   quota: any; email: string; note: string; proxy: string; tz: string;
+  ownerId?: string; ownerName?: string;
   // 从本地号包补全的展示字段
   alias?: string; ip?: string; quotaFull?: string;
   exitLine?: string; exitIp?: string; exitLabel?: string;
   authState?: string;
+};
+
+type Work = {
+  id: string; kind: string; mime: string; name: string; size: number; createdAt: string;
+  prompt: string; originPrompt?: string; keywords: string[]; origin: string; taskId?: string;
+  userId: string; ownerName: string; creatorName: string; creatorId: string; canManage: boolean;
 };
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -29,7 +36,7 @@ const state = {
   connected: false,
   busy: false,
   error: "",
-  tab: "pool" as "overview" | "pool" | "assign",
+  tab: "pool" as "overview" | "pool" | "assign" | "works",
   cols: 1 as 1 | 2 | 4,
   tilePage: 0,
   switching: false,
@@ -57,6 +64,16 @@ const state = {
   updateLatest: "",
   updateHas: false,
   updateBusy: false,
+  // 成品库
+  works: [] as Work[],
+  worksLoaded: false,
+  worksBusy: false,
+  worksKind: "all",
+  worksMember: "all",
+  worksSearch: "",
+  workThumbs: {} as Record<string, string>,
+  workPreview: null as null | { id: string; kind: string; name: string; url?: string; loading?: boolean; error?: string },
+  workEdit: null as null | { id: string; name: string; prompt: string; keywords: string; busy?: boolean },
 };
 
 let workbenchKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
@@ -400,6 +417,7 @@ function tabsHtml(): string {
     ["pool", "账号池"],
     ["overview", "多屏工作室"],
     ["assign", "分配原生号"],
+    ["works", "成品库"],
   ];
   return `<div class="tabs">${tabs.map(([k, label]) =>
     `<button class="tab ${state.tab === k ? "active" : ""}" data-tab="${k}" ${k === "assign" && state.user?.role !== "admin" ? 'style="display:none"' : ""}>${label}</button>`
@@ -411,7 +429,7 @@ function sideListHtml(): string {
   const q = state.search.trim().toLowerCase();
   const list = sortByAccountNo(state.windows).filter((w) => {
     if (!q) return true;
-    return [w.alias, w.label, w.name, w.email, w.note, state.notes[w.id], w.ip, w.exitIp]
+    return [w.alias, w.label, w.name, w.email, w.note, state.notes[w.id], w.ip, w.exitIp, w.ownerName]
       .some((v) => String(v || "").toLowerCase().includes(q));
   });
   const items = list.map((w) => {
@@ -427,6 +445,7 @@ function sideListHtml(): string {
         ${quotaBarsHtml(w.quota)}
         <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button>${needRemote ? `<button type="button" class="card-refresh" data-remote-login="${esc(w.id)}" title="在浏览器打开服务器上的该号登录页（不占本机内存，登录后自动同步）">远程登录</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-refresh" data-rename="${esc(w.id)}" title="修改账号名称 / 邮箱（所有端同步）">改名</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
+        <div class="acct-owner">归属：${esc(w.ownerName || "未分配")}</div>
       </div>
     </div>`;
   }).join("");
@@ -484,6 +503,7 @@ function renderWorkbench(): void {
         ${state.tab === "overview" ? renderOverview(wins) : ""}
         ${state.tab === "pool" ? renderPool(wins) : ""}
         ${state.tab === "assign" ? renderAssign() : ""}
+        ${state.tab === "works" ? renderWorks() : ""}
       </div>
     </div>
     ${state.addOpen ? `<div class="modal-mask" id="add-mask">
@@ -514,8 +534,11 @@ function renderWorkbench(): void {
         <div class="bundle-foot"><button type="button" class="btn" id="edit-save" ${state.editAcc.busy ? "disabled" : ""}>${state.editAcc.busy ? "保存中…" : "保存"}</button></div>
       </div>
     </div>` : ""}
+    ${state.workEdit ? workEditHtml() : ""}
+    ${state.workPreview ? workPreviewHtml() : ""}
   </div>`;
   bindWorkbench();
+  hydrateWorkThumbs();
   const sideList = document.querySelector<HTMLElement>(".side-list");
   if (sideList) sideList.scrollTop = prevSideScroll;
 }
@@ -665,6 +688,7 @@ async function bindWorkbench(): Promise<void> {
         renderWorkbench();
         if (next !== "overview") void invoke("qiang_back").catch(() => undefined);
         if (next === "assign") void loadAssign();
+        if (next === "works") void loadWorks();
         if (next === "overview") void ensureAutoTile();
       } finally {
         state.switching = false;
@@ -805,6 +829,7 @@ async function bindWorkbench(): Promise<void> {
     el.addEventListener("click", () => void loadImage(el.dataset.open!));
   });
   bindSidebarItems();
+  bindWorksUi();
   document.querySelector<HTMLInputElement>("#account-search")?.addEventListener("input", (ev) => {
     state.search = (ev.target as HTMLInputElement).value;
     const list = document.querySelector<HTMLElement>(".side-list");
@@ -888,7 +913,7 @@ async function bindWorkbench(): Promise<void> {
   });
 }
 
-async function api(path: string, method: "GET" | "POST" = "GET", body?: unknown): Promise<any> {
+async function api(path: string, method: string = "GET", body?: unknown): Promise<any> {
   return invoke("qiang_api", { path, method, body: body === undefined ? null : JSON.stringify(body) });
 }
 
@@ -1001,6 +1026,7 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
     if (!uuid) { toast("该号还没同步好，请稍后重试或点「刷新」"); return; }
   }
   const seq = ++nativeOpenSeq;
+  void chatEval(uuid, CHAT_AGENT_JS).catch(() => undefined);
   const wasTiled = state.tiled;
   state.activeId = id;
   state.focusId = id;
@@ -1067,6 +1093,7 @@ async function applyTile(): Promise<void> {
   }
   const uuids = wins.map(w => localUuidFor(w.id)).filter(Boolean);
   if (!uuids.length) return toast("没有可平铺的号");
+  uuids.forEach(u => { void chatEval(u, CHAT_AGENT_JS).catch(() => undefined); });
   const cols = state.cols === 1 ? 1 : 2;
   const seq = ++tileApplySeq;
   // 先立即渲染标签/状态，再后台铺原生窗口：翻页和切分屏不再等待 WebView
@@ -1438,6 +1465,539 @@ function ensureLoginWatcher(): void {
   window.setTimeout(() => { void pollMuseLoginOnce(); }, 1200);
 }
 
+/* ================= 成品库 ================= */
+function workKindGroup(kind: string): "video" | "image" | "ref" {
+  if (kind === "reference" || kind === "video-reference") return "ref";
+  if (kind === "image") return "image";
+  return "video";
+}
+function isWorkVideo(kind: string): boolean {
+  return kind === "video" || kind === "video-reference";
+}
+function filteredWorks(): Work[] {
+  const q = state.worksSearch.trim().toLowerCase();
+  return state.works.filter((w) => {
+    if (state.worksKind !== "all" && workKindGroup(w.kind) !== state.worksKind) return false;
+    if (state.worksMember !== "all" && (w.ownerName || "成员") !== state.worksMember) return false;
+    if (!q) return true;
+    const hay = [w.name, w.prompt || "", (w.keywords || []).join(" "), w.ownerName || "", w.creatorName || ""].join("\n").toLowerCase();
+    return hay.includes(q);
+  });
+}
+async function loadWorks(silent = false): Promise<void> {
+  if (state.worksBusy) return;
+  state.worksBusy = true;
+  if (!silent) renderWorkbench();
+  try {
+    const res = await api("/api/muse/works", "GET");
+    state.works = Array.isArray(res?.works) ? res.works : [];
+    state.worksLoaded = true;
+  } catch (e) { toast(`读取成品库失败：${String(e)}`); }
+  finally { state.worksBusy = false; renderWorkbench(); }
+}
+function workExt(mime: string, kind: string): string {
+  const m = String(mime || "").toLowerCase();
+  if (m.includes("png")) return ".png";
+  if (m.includes("jpeg") || m.includes("jpg")) return ".jpg";
+  if (m.includes("webp")) return ".webp";
+  if (m.includes("gif")) return ".gif";
+  if (m.includes("mp4") || kind.includes("video")) return ".mp4";
+  return kind === "image" || kind === "reference" ? ".png" : ".mp4";
+}
+function workSize(bytes: number): string {
+  const n = Number(bytes) || 0;
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
+  if (n >= 1024) return Math.round(n / 1024) + "KB";
+  return n + "B";
+}
+function workTime(iso: string): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso || "").slice(0, 16);
+    return d.toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  } catch { return String(iso || "").slice(0, 16); }
+}
+function workOriginLabel(origin: string, kind: string): string {
+  const ref = kind === "reference" || kind === "video-reference";
+  if (origin === "muse-native") return "原生池成品";
+  if (origin === "muse-native-ref") return "原生池参考素材";
+  if (origin === "muse-chat") return ref ? "Muse 对话参考" : "Muse 对话成品";
+  if (origin === "task") return "任务中心成品";
+  if (origin === "upload") return "上传素材";
+  return ref ? "参考素材" : "成品";
+}
+function workBadgeHtml(w: Work): string {
+  const g = workKindGroup(w.kind);
+  return `${isWorkVideo(w.kind) ? '<span class="work-badge">视频</span>' : ""}${g === "ref" ? '<span class="work-badge ref">参考</span>' : ""}`;
+}
+function renderWorks(): string {
+  if (!state.worksLoaded && !state.worksBusy) window.setTimeout(() => void loadWorks(true), 10);
+  const members = Array.from(new Set(state.works.map((w) => w.ownerName || "成员"))).sort();
+  const list = filteredWorks();
+  const kinds: [string, string][] = [["all", "全部"], ["video", "视频成品"], ["image", "图片成品"], ["ref", "参考图/参考视频"]];
+  const cards = list.map((w) => {
+    const thumb = state.workThumbs[w.id];
+    const isVideo = isWorkVideo(w.kind);
+    const isRef = workKindGroup(w.kind) === "ref";
+    const ph = isVideo ? "▶ 视频" : (isRef ? "参考素材" : "图片");
+    return `<div class="work-card" data-work-card="${esc(w.id)}">
+      <div class="work-thumb" data-work-open="${esc(w.id)}" title="点击预览">
+        ${thumb ? `<img src="${thumb}" alt="" />` : `<span class="work-thumb-ph">${ph}</span>`}${workBadgeHtml(w)}
+      </div>
+      <div class="work-info">
+        <div class="work-name" title="${esc(w.name)}">${esc(w.name)}</div>
+        <div class="work-meta"><span class="work-owner">${esc(w.ownerName || "成员")}</span><span>${esc(workOriginLabel(w.origin, w.kind))}</span><span>${esc(workSize(w.size))}</span><span>${esc(workTime(w.createdAt))}</span></div>
+        <div class="work-prompt" title="${esc(w.prompt || "（无提示词）")}">${esc(w.prompt || "（无提示词）")}</div>
+        ${w.keywords && w.keywords.length ? `<div class="work-tags">${w.keywords.slice(0, 8).map((k) => `<span>${esc(k)}</span>`).join("")}</div>` : ""}
+        <div class="work-actions">
+          <button type="button" class="wbtn" data-work-open="${esc(w.id)}">预览</button>
+          <button type="button" class="wbtn primary" data-work-download="${esc(w.id)}">下载到电脑</button>
+          ${w.canManage ? `<button type="button" class="wbtn" data-work-edit="${esc(w.id)}">改名/改提示词</button><button type="button" class="wbtn danger" data-work-del="${esc(w.id)}">删除</button>` : ""}
+        </div>
+      </div>
+    </div>`;
+  }).join("");
+  const emptyText = state.worksBusy
+    ? "正在读取成品库…"
+    : "成品库还是空的：在原生池打开号，在 Muse 里点保存/下载（或上传参考素材），成品就会出现在这里，并同步到任务中心。";
+  return `<div class="works-head">
+      <div><b>成品库</b><span class="works-sub">全员成品可见 · 成员只能改自己的 · 管理员可管理全部</span></div>
+      <div class="works-tools">
+        <input id="works-search" type="search" placeholder="搜索名称 / 提示词 / 关键词 / 成员…" value="${esc(state.worksSearch)}" />
+        <select id="works-member"><option value="all">全部成员</option>${members.map((m) => `<option value="${esc(m)}" ${state.worksMember === m ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
+        <button type="button" class="wbtn" id="works-refresh">${state.worksBusy ? "刷新中…" : "刷新"}</button>
+      </div>
+    </div>
+    <div class="works-kinds">${kinds.map(([k, label]) => `<button type="button" class="wtab ${state.worksKind === k ? "active" : ""}" data-work-kind="${k}">${label}</button>`).join("")}<span class="works-count">共 ${list.length} 个</span></div>
+    ${list.length ? `<div class="works-grid">${cards}</div>` : `<div class="works-empty">${state.works.length ? "没有匹配的成品" : emptyText}</div>`}`;
+}
+function workPreviewHtml(): string {
+  const p = state.workPreview;
+  if (!p) return "";
+  const body = p.url
+    ? (isWorkVideo(p.kind)
+      ? `<video src="${p.url}" controls autoplay playsinline style="max-width:100%;max-height:68vh;background:#000;border-radius:8px"></video>`
+      : `<img src="${p.url}" alt="" style="max-width:100%;max-height:68vh;border-radius:8px" />`)
+    : (p.loading ? `<div class="works-empty">正在加载预览…</div>` : `<div class="works-empty">${esc(p.error || "预览失败")}</div>`);
+  return `<div class="modal-mask" id="work-preview-mask"><div class="modal-box" style="width:min(900px,94vw)">
+    <div class="modal-head"><b>${esc(p.name)}</b><button type="button" id="work-preview-close">×</button></div>
+    <div style="display:grid;place-items:center;padding:6px 0">${body}</div>
+  </div></div>`;
+}
+function workEditHtml(): string {
+  const e = state.workEdit;
+  if (!e) return "";
+  return `<div class="modal-mask" id="work-edit-mask"><div class="modal-box" style="width:min(580px,94vw)">
+    <div class="modal-head"><b>修改成品信息</b><button type="button" id="work-edit-cancel">×</button></div>
+    <div class="field"><label>成品名称</label><input id="work-edit-name" maxlength="120" value="${esc(e.name)}" /></div>
+    <div class="field"><label>提示词（关键词信息）</label><textarea id="work-edit-prompt" rows="5" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit;resize:vertical">${esc(e.prompt)}</textarea></div>
+    <div class="field"><label>关键词（逗号或顿号分隔，最多 12 个）</label><input id="work-edit-keywords" value="${esc(e.keywords)}" placeholder="如 长发、海边、暖光" /></div>
+    <div class="bundle-foot"><button type="button" class="btn" id="work-edit-save" ${e.busy ? "disabled" : ""}>${e.busy ? "保存中…" : "保存"}</button></div>
+  </div></div>`;
+}
+const workThumbLoading = new Set<string>();
+function hydrateWorkThumbs(): void {
+  if (state.tab !== "works") return;
+  const pending = filteredWorks().filter((w) => !state.workThumbs[w.id] && !workThumbLoading.has(w.id)).slice(0, 60);
+  for (const w of pending) {
+    workThumbLoading.add(w.id);
+    invoke<string>("qiang_asset_data", { assetId: w.id, width: 480 }).then((url) => {
+      state.workThumbs[w.id] = url;
+      const cards = document.querySelectorAll<HTMLElement>("[data-work-card]");
+      for (const card of Array.from(cards)) {
+        if (card.dataset.workCard !== w.id) continue;
+        const thumb = card.querySelector<HTMLElement>(".work-thumb");
+        if (thumb) thumb.innerHTML = `<img src="${url}" alt="" />${workBadgeHtml(w)}`;
+      }
+    }).catch(() => undefined).finally(() => { workThumbLoading.delete(w.id); });
+  }
+}
+async function openWorkPreview(id: string): Promise<void> {
+  const w = state.works.find((x) => x.id === id);
+  if (!w) return;
+  state.workPreview = { id, kind: w.kind, name: w.name, loading: true };
+  renderWorkbench();
+  try {
+    const url = isWorkVideo(w.kind)
+      ? await invoke<string>("qiang_asset_data", { assetId: id })
+      : await invoke<string>("qiang_asset_data", { assetId: id, width: 1400 });
+    if (state.workPreview && state.workPreview.id === id) {
+      state.workPreview = { ...state.workPreview, url, loading: false };
+      renderWorkbench();
+    }
+  } catch (e) {
+    if (state.workPreview && state.workPreview.id === id) {
+      state.workPreview = { ...state.workPreview, loading: false, error: String(e) };
+      renderWorkbench();
+    }
+  }
+}
+async function downloadWork(id: string): Promise<void> {
+  const w = state.works.find((x) => x.id === id);
+  if (!w) return;
+  try {
+    const picked = await invoke<string | null>("pick_download_directory", { currentDirectory: localStorage.getItem("qiang_download_dir") || null });
+    if (!picked) return;
+    localStorage.setItem("qiang_download_dir", picked);
+    toast("正在下载到电脑…");
+    const baseName = String(w.name || "成品").replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim().slice(0, 80) || "成品";
+    const fileName = baseName + workExt(w.mime, w.kind);
+    const path = await invoke<string>("qiang_asset_download", { assetId: id, directory: picked, fileName });
+    toast(`已下载：${path}`);
+  } catch (e) { toast(`下载失败：${String(e)}`); }
+}
+async function saveWorkEdit(): Promise<void> {
+  const e = state.workEdit;
+  if (!e || e.busy) return;
+  const name = (document.querySelector<HTMLInputElement>("#work-edit-name")?.value || "").trim();
+  const prompt = (document.querySelector<HTMLTextAreaElement>("#work-edit-prompt")?.value || "").trim();
+  const kwRaw = document.querySelector<HTMLInputElement>("#work-edit-keywords")?.value || "";
+  const keywords = kwRaw.split(/[,，、;；\n]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12);
+  if (!name) { toast("名称不能为空"); return; }
+  state.workEdit = { ...e, busy: true };
+  renderWorkbench();
+  try {
+    const res = await api("/api/assets/" + e.id, "PATCH", { name, prompt, keywords });
+    const updated = res?.asset;
+    state.works = state.works.map((w) => w.id === e.id ? {
+      ...w,
+      name: updated?.name ?? name,
+      prompt: updated?.prompt ?? prompt,
+      keywords: Array.isArray(updated?.keywords) ? updated.keywords : keywords,
+    } : w);
+    state.workEdit = null;
+    renderWorkbench();
+    toast("已保存修改");
+  } catch (err) {
+    state.workEdit = { ...e, busy: false };
+    renderWorkbench();
+    toast(`保存失败：${String(err)}`);
+  }
+}
+async function deleteWork(id: string): Promise<void> {
+  const w = state.works.find((x) => x.id === id);
+  if (!w) return;
+  if (!window.confirm(`删除「${w.name}」？删除后不可恢复（任务中心对应记录也会删除）。`)) return;
+  try {
+    await api("/api/assets/" + id, "DELETE");
+    state.works = state.works.filter((x) => x.id !== id);
+    if (state.workPreview && state.workPreview.id === id) state.workPreview = null;
+    renderWorkbench();
+    toast("已删除");
+  } catch (e) { toast(`删除失败：${String(e)}`); }
+}
+function bindWorksUi(): void {
+  document.querySelector("#works-refresh")?.addEventListener("click", () => void loadWorks());
+  document.querySelector<HTMLInputElement>("#works-search")?.addEventListener("input", (ev) => {
+    const inp = ev.target as HTMLInputElement;
+    state.worksSearch = inp.value;
+    const pos = inp.selectionStart;
+    renderWorkbench();
+    const again = document.querySelector<HTMLInputElement>("#works-search");
+    if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+  });
+  document.querySelector<HTMLSelectElement>("#works-member")?.addEventListener("change", (ev) => {
+    state.worksMember = (ev.target as HTMLSelectElement).value;
+    renderWorkbench();
+  });
+  document.querySelectorAll<HTMLElement>("[data-work-kind]").forEach((el) => {
+    el.addEventListener("click", () => { state.worksKind = el.dataset.workKind || "all"; renderWorkbench(); });
+  });
+  document.querySelectorAll<HTMLElement>("[data-work-open]").forEach((el) => {
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); void openWorkPreview(el.dataset.workOpen || ""); });
+  });
+  document.querySelectorAll<HTMLElement>("[data-work-download]").forEach((el) => {
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); void downloadWork(el.dataset.workDownload || ""); });
+  });
+  document.querySelectorAll<HTMLElement>("[data-work-edit]").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const w = state.works.find((x) => x.id === el.dataset.workEdit);
+      if (!w) return;
+      state.workEdit = { id: w.id, name: w.name, prompt: w.prompt || "", keywords: (w.keywords || []).join("、"), busy: false };
+      renderWorkbench();
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-work-del]").forEach((el) => {
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); void deleteWork(el.dataset.workDel || ""); });
+  });
+  document.querySelector("#work-preview-close")?.addEventListener("click", () => { state.workPreview = null; renderWorkbench(); });
+  document.querySelector("#work-preview-mask")?.addEventListener("click", (ev) => {
+    if ((ev.target as HTMLElement | null)?.id === "work-preview-mask") { state.workPreview = null; renderWorkbench(); }
+  });
+  document.querySelector("#work-edit-cancel")?.addEventListener("click", () => { state.workEdit = null; renderWorkbench(); });
+  document.querySelector("#work-edit-mask")?.addEventListener("click", (ev) => {
+    if ((ev.target as HTMLElement | null)?.id === "work-edit-mask") { state.workEdit = null; renderWorkbench(); }
+  });
+  document.querySelector("#work-edit-save")?.addEventListener("click", () => void saveWorkEdit());
+}
+
+/* ================= 原生池自动保存到成品库（成员点 Muse 保存/下载 或 上传参考素材时入库） ================= */
+const CHAT_AGENT_JS = String.raw`(() => {
+  if (window.__qaiAgent === 3) return 'ok';
+  window.__qaiAgent = 3;
+  window.__qaiEvents = [];
+  window.__qaiRefs = {};
+  window.__qaiCtx = { itemIndex: -1, prompt: '', at: 0 };
+  window.__qaiJob = null;
+  window.__qaiBlob = null;
+  window.__qaiB64 = '';
+  window.__qaiMeta = {};
+  const msgs = () => Array.from(document.querySelectorAll('[role="log"] [data-message-item]'));
+  const inputPrompt = () => {
+    try {
+      const el = document.querySelector('textarea') || document.querySelector('[contenteditable="true"]');
+      if (!el) return '';
+      return String(el.value || el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+    } catch (_) { return ''; }
+  };
+  const promptForItem = (item) => {
+    try {
+      const list = msgs();
+      let i = item ? list.indexOf(item) : -1;
+      for (let k = i; k >= 0; k--) {
+        const el = list[k];
+        const role = String(el.getAttribute('data-message-role') || '').toLowerCase();
+        if (role === 'user') {
+          let t = String(el.innerText || '').replace(/\s+/g, ' ').trim();
+          t = t.replace(/^你[:：]\s*/, '');
+          if (t) return t.slice(0, 2000);
+        }
+      }
+      return inputPrompt();
+    } catch (_) { return inputPrompt(); }
+  };
+  const readDataUrl = (blob) => new Promise((resolve, reject) => {
+    try {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ''));
+      fr.onerror = () => reject(new Error('读取文件失败'));
+      fr.readAsDataURL(blob);
+    } catch (e) { reject(e); }
+  });
+  document.addEventListener('click', (e) => {
+    try {
+      const t = e.target;
+      const item = t && t.closest ? t.closest('[data-message-item]') : null;
+      if (item) {
+        const list = msgs();
+        window.__qaiCtx = { itemIndex: list.indexOf(item), prompt: promptForItem(item), at: Date.now() };
+      }
+    } catch (_) {}
+  }, true);
+  document.addEventListener('click', (e) => {
+    try {
+      const t = e.target;
+      const btn = t && t.closest ? t.closest('button,a,[role="button"]') : null;
+      if (!btn) return;
+      const label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + (btn.innerText || '')).replace(/\s+/g, ' ').trim();
+      if (!/下载|保存|download|save/i.test(label)) return;
+      if (/下载\s*Muse|download\s+muse|chrome\s*extension|扩展程序|安装应用/i.test(label)) return;
+      const dlg = btn.closest('[role="dialog"]');
+      const list = msgs();
+      let item = btn.closest('[data-message-item]');
+      if (!item && window.__qaiCtx && Date.now() - window.__qaiCtx.at < 180000) {
+        const cand = list[window.__qaiCtx.itemIndex];
+        if (cand) item = cand;
+      }
+      if (!item) {
+        for (let k = list.length - 1; k >= 0; k--) {
+          if (list[k].querySelector('video,[data-hatch-video-wrapper],img')) { item = list[k]; break; }
+        }
+      }
+      const idx = item ? list.indexOf(item) : -1;
+      const ev = { id: 'q' + Date.now() + Math.random().toString(36).slice(2, 7), type: 'work', itemIndex: idx, inDialog: !!dlg, prompt: item ? promptForItem(item) : inputPrompt(), label: label.slice(0, 80), at: Date.now() };
+      window.__qaiEvents.push(ev);
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    } catch (_) {}
+  }, true);
+  document.addEventListener('change', (e) => {
+    try {
+      const inp = e.target;
+      if (!inp || inp.tagName !== 'INPUT' || inp.type !== 'file' || !inp.files || !inp.files.length) return;
+      const prompt = inputPrompt();
+      Array.from(inp.files).slice(0, 4).forEach((f, k) => {
+        const fid = 'f' + Date.now() + '_' + k + '_' + Math.random().toString(36).slice(2, 6);
+        window.__qaiRefs[fid] = f;
+        window.__qaiEvents.push({ id: fid, type: 'ref', fileId: fid, name: f.name || ('参考素材-' + (k + 1)), mime: f.type || '', size: f.size || 0, prompt: prompt, at: Date.now() });
+      });
+    } catch (_) {}
+  }, true);
+  window.__qaiStartWork = (itemIndex) => {
+    window.__qaiJob = { done: false, ok: false, error: '' };
+    window.__qaiBlob = null; window.__qaiB64 = ''; window.__qaiMeta = {};
+    (async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      try {
+        const list = msgs();
+        let item = itemIndex >= 0 ? list[itemIndex] : null;
+        if (!item) {
+          for (let k = list.length - 1; k >= 0; k--) {
+            if (list[k].querySelector('video,[data-hatch-video-wrapper],img')) { item = list[k]; break; }
+          }
+        }
+        if (!item) throw new Error('没找到成品所在的消息');
+        let src = ''; let isVideo = false; let duration = 0;
+        const v = item.querySelector('video');
+        if (v && (v.currentSrc || v.src)) { src = v.currentSrc || v.src; isVideo = true; duration = Number(v.duration) || 0; }
+        const w = item.querySelector('[data-hatch-video-wrapper]');
+        if (!src && w) {
+          const dlg0 = document.querySelector('[role="dialog"]');
+          if (dlg0) {
+            const cb0 = Array.from(dlg0.querySelectorAll('button')).find((x) => /关闭|Close/i.test((x.getAttribute('aria-label') || '') + (x.innerText || '')));
+            if (cb0) cb0.click(); else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            await sleep(350);
+          }
+          w.click();
+          for (let k = 0; k < 60; k++) {
+            await sleep(300);
+            const d = document.querySelector('[role="dialog"]');
+            const dv = d && d.querySelector('video');
+            if (dv && (dv.currentSrc || dv.src)) { src = dv.currentSrc || dv.src; isVideo = true; duration = Number(dv.duration) || 0; break; }
+          }
+          if (!src) throw new Error('视频还没加载出来，请稍后再点一次保存');
+        }
+        if (!src) {
+          const imgs = Array.from(item.querySelectorAll('img')).filter((im) => (im.currentSrc || im.src) && im.getBoundingClientRect().width >= 120);
+          if (imgs.length) { src = imgs[imgs.length - 1].currentSrc || imgs[imgs.length - 1].src; isVideo = false; }
+        }
+        if (!src) throw new Error('这条消息里没有可保存的成品');
+        const res = await fetch(src, { credentials: 'include' });
+        if (!res.ok) throw new Error('读取成品失败 http ' + res.status);
+        const blob = await res.blob();
+        const ct = String(blob.type || '').toLowerCase();
+        if (ct.indexOf('video') >= 0) isVideo = true; else if (ct.indexOf('image') >= 0) isVideo = false;
+        window.__qaiBlob = blob;
+        window.__qaiB64 = await readDataUrl(blob);
+        window.__qaiMeta = { kind: isVideo ? 'video' : 'image', mime: isVideo ? 'video/mp4' : (blob.type || 'image/png'), size: blob.size, duration: Math.round(duration) };
+        window.__qaiJob = { done: true, ok: true };
+        try {
+          const d = document.querySelector('[role="dialog"]');
+          if (d) {
+            const cb = Array.from(d.querySelectorAll('button')).find((x) => /关闭|Close/i.test((x.getAttribute('aria-label') || '') + (x.innerText || '')));
+            if (cb) cb.click(); else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          }
+        } catch (_) {}
+      } catch (err) {
+        window.__qaiJob = { done: true, ok: false, error: String((err && err.message) || err) };
+      }
+    })();
+    return 'started';
+  };
+  window.__qaiStartRef = (fileId) => {
+    window.__qaiJob = { done: false, ok: false, error: '' };
+    window.__qaiBlob = null; window.__qaiB64 = ''; window.__qaiMeta = {};
+    (async () => {
+      try {
+        const f = window.__qaiRefs[fileId];
+        if (!f) throw new Error('参考文件已失效，请重新选择上传');
+        const mime = f.type || '';
+        window.__qaiB64 = await readDataUrl(f);
+        window.__qaiMeta = { kind: (mime.indexOf('video') === 0) ? 'video-reference' : 'reference', mime: mime || 'image/png', size: f.size || 0, name: f.name || '' };
+        window.__qaiJob = { done: true, ok: true };
+      } catch (err) {
+        window.__qaiJob = { done: true, ok: false, error: String((err && err.message) || err) };
+      }
+    })();
+    return 'started';
+  };
+  window.__qaiJobState = () => JSON.stringify(window.__qaiJob || { done: true, ok: false, error: 'no job' });
+  window.__qaiTakeEvents = () => { const ev = window.__qaiEvents || []; window.__qaiEvents = []; return JSON.stringify(ev); };
+  return 'ok';
+})()`;
+
+let chatWatchTimer: number | undefined;
+let chatPollBusy = false;
+function ensureChatWatcher(): void {
+  if (chatWatchTimer !== undefined) return;
+  chatWatchTimer = window.setInterval(() => { void pollChatEvents(); }, 2500);
+}
+async function chatEval(uuid: string, js: string): Promise<string> {
+  return await invoke<string>("qiang_chat_eval", { uuid, js });
+}
+function extractKeywords(text: string): string[] {
+  const out: string[] = [];
+  for (const seg of String(text || "").split(/[，。,.;；!?！？\n\r\t、]+/)) {
+    const t = seg.trim().replace(/^[【\[（(]+|[】\]）)]+$/g, "");
+    if (t.length >= 2 && t.length <= 16 && !out.includes(t)) out.push(t);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+async function pollChatEvents(): Promise<void> {
+  if (chatPollBusy || !state.user) return;
+  chatPollBusy = true;
+  try {
+    const seen = new Set<string>();
+    for (const w of state.windows) {
+      const uuid = localUuidFor(w.id);
+      if (!uuid || seen.has(uuid)) continue;
+      seen.add(uuid);
+      let raw = "";
+      try { raw = await chatEval(uuid, CHAT_AGENT_JS + ";window.__qaiTakeEvents ? window.__qaiTakeEvents() : '[]'"); } catch { continue; }
+      let evs: any[] = [];
+      try { evs = JSON.parse(raw || "[]"); } catch { evs = []; }
+      if (Array.isArray(evs)) for (const ev of evs) { await handleChatEvent(w.id, uuid, ev); await new Promise<void>((r) => setTimeout(r, 200)); }
+    }
+  } finally { chatPollBusy = false; }
+}
+async function waitChatJob(uuid: string): Promise<any> {
+  for (let i = 0; i < 110; i++) {
+    await new Promise<void>((r) => setTimeout(r, 400));
+    let st: any = {};
+    try { st = JSON.parse((await chatEval(uuid, "window.__qaiJobState ? window.__qaiJobState() : '{}'")) || "{}"); } catch { continue; }
+    if (!st || !st.done) continue;
+    if (!st.ok) throw new Error(String(st.error || "读取成品失败"));
+    let meta: any = {};
+    try { meta = JSON.parse((await chatEval(uuid, "JSON.stringify(window.__qaiMeta || {})")) || "{}"); } catch { meta = {}; }
+    return meta;
+  }
+  throw new Error("读取成品超时，请稍后再点一次保存");
+}
+async function readChatB64(uuid: string): Promise<string> {
+  const total = Number(await chatEval(uuid, "String((window.__qaiB64 || '').length)")) || 0;
+  if (!total) throw new Error("没有读到文件内容");
+  if (total > 120000000) throw new Error("文件太大，请直接在 Muse 里下载");
+  const parts: string[] = [];
+  const step = 800000;
+  for (let off = 0; off < total; off += step) {
+    parts.push(await chatEval(uuid, "String((window.__qaiB64 || '').slice(" + off + "," + (off + step) + "))"));
+  }
+  return parts.join("").replace(/^data:[^,]*,/, "");
+}
+async function handleChatEvent(accountId: string, uuid: string, ev: any): Promise<void> {
+  if (!ev || !ev.id) return;
+  try {
+    if (ev.type === "ref") {
+      await chatEval(uuid, "window.__qaiStartRef(" + JSON.stringify(String(ev.fileId || "")) + ")");
+      const meta = await waitChatJob(uuid);
+      const b64 = await readChatB64(uuid);
+      const prompt = String(ev.prompt || "").slice(0, 2000);
+      const res = await api("/api/muse/native-save", "POST", {
+        accountId, type: "ref", kind: meta.kind, mime: meta.mime,
+        name: String(ev.name || "") || undefined, prompt, keywords: extractKeywords(prompt), mediaBase64: b64,
+      });
+      toast(res && res.duplicate ? "这份参考素材已经在成品库里了" : "参考素材已保存到成品库");
+    } else {
+      await chatEval(uuid, "window.__qaiStartWork(" + (Number(ev.itemIndex) >= 0 ? Number(ev.itemIndex) : -1) + ")");
+      const meta = await waitChatJob(uuid);
+      const b64 = await readChatB64(uuid);
+      const prompt = String(ev.prompt || "").slice(0, 2000);
+      const res = await api("/api/muse/native-save", "POST", {
+        accountId, type: "work", kind: meta.kind, mime: meta.mime,
+        prompt, keywords: extractKeywords(prompt), mediaBase64: b64,
+        duration: Number(meta.duration) || 0, messageId: String(ev.label || "") + "@" + String(ev.at || ""),
+      });
+      toast(res && res.duplicate ? "这个成品已经在成品库里了" : "已保存到成品库，并记入任务中心");
+    }
+    if (state.tab === "works") void loadWorks(true);
+  } catch (e) {
+    toast(`保存到成品库失败：${String(e)}`);
+  } finally {
+    try { await chatEval(uuid, "window.__qaiBlob=null;window.__qaiB64='';window.__qaiJob=null;'ok'"); } catch { /* ignore */ }
+  }
+}
+
 async function syncAccounts(openId = ""): Promise<void> {
   state.busy = true; state.error = "";
   setLoginBusy(true, "同步中…");
@@ -1475,6 +2035,7 @@ async function syncAccounts(openId = ""): Promise<void> {
     hideNativeViews();
     await refreshPoolMeta();
     ensureLoginWatcher();
+    ensureChatWatcher();
     void pollMuseLoginOnce();
     toast(`已同步 ${state.assigned.length} 个号`);
     window.setTimeout(() => {
