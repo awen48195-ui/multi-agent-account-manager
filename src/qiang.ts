@@ -443,7 +443,7 @@ function sideListHtml(): string {
       <div class="acct-main">
         <div class="acct-name"><span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${w.running ? "#16a34a" : "#b9c2d0"};margin-right:6px"></span>${esc(statusTxt)}</div>
         ${quotaBarsHtml(w.quota)}
-        <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button>${needRemote ? `<button type="button" class="card-refresh" data-remote-login="${esc(w.id)}" title="在浏览器打开服务器上的该号登录页（不占本机内存，登录后自动同步）">远程登录</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-refresh" data-rename="${esc(w.id)}" title="修改账号名称 / 邮箱（所有端同步）">改名</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
+        <div class="acct-meta"><span>${w.ip ? `出口 ${esc([w.exitLabel, w.ip].filter(Boolean).join(" · "))}` : "原生"}</span><button type="button" class="card-refresh" data-reload-tile="${esc(localUuidFor(w.id))}" title="重载此号原生画面">⟳ 刷新</button><button type="button" class="card-refresh" data-retry-account="${esc(w.id)}" title="重新打开并重载该号原生画面（空白 / 报错时点这个）">重试</button>${needRemote ? `<button type="button" class="card-refresh" data-remote-login="${esc(w.id)}" title="在浏览器打开服务器上的该号登录页（不占本机内存，登录后自动同步）">远程登录</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-refresh" data-rename="${esc(w.id)}" title="修改账号名称 / 邮箱（所有端同步）">改名</button>` : ""}${state.user?.role === "admin" ? `<button type="button" class="card-delete" data-delete="${esc(w.id)}" title="删除此号（同步删除上号器和本地环境）">删除</button>` : ""}</div>
         <div class="acct-note">备注：${esc(state.notes[w.id] || w.note || "无")} <button type="button" data-note="${esc(w.id)}">编辑</button></div>
         <div class="acct-owner">归属：${esc(w.ownerName || "未分配")}</div>
       </div>
@@ -774,6 +774,12 @@ async function bindWorkbench(): Promise<void> {
       void reloadTile(el.dataset.reloadTile || "");
     });
   });
+  document.querySelectorAll<HTMLElement>("[data-retry-account]").forEach(el => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      void retryAccount(el.dataset.retryAccount || "");
+    });
+  });
   document.querySelectorAll<HTMLElement>("[data-focus-tile]").forEach(el => {
     el.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -984,6 +990,25 @@ async function reloadTile(uuid: string): Promise<void> {
     await invoke("qiang_reload_tile", { providerId: "muse", uuid });
     toast("已重新加载该号原生画面");
   } catch (e) { toast(`重载失败：${String(e)}`); }
+}
+
+/* 手动重试某号：窗口在就直接重载（错误页/空白页也能刷），窗口没打开或已被丢弃就重新走打开流程 */
+async function retryAccount(id: string): Promise<void> {
+  if (!id) return;
+  const nm = state.windows.find(w => w.id === id)?.alias || id;
+  let uuid = localUuidFor(id);
+  if (!uuid) {
+    toast(`正在重新载入 ${nm}…`);
+    try { uuid = await ensureLocalAccount(id); } catch (e) { toast(`重试失败：${String(e)}`); return; }
+  }
+  if (!uuid) { toast("该号还没同步好，请稍后重试或点上方「刷新」"); return; }
+  try {
+    await invoke("qiang_reload_tile", { providerId: "muse", uuid });
+    toast(`已重载 ${nm} 的原生画面`);
+  } catch {
+    // 号窗还没打开或已被丢弃 → 重新打开
+    await openNative(id, uuid);
+  }
 }
 
 /* 最大化某一格：只铺该号、占满整个工作区；再点标签栏「还原」回多屏 */
