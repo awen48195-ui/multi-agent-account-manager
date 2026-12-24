@@ -1854,8 +1854,8 @@ function bindWorksUi(): void {
 
 /* ================= 原生池自动保存到成品库（成员点 Muse 保存/下载 或 上传参考素材时入库） ================= */
 const CHAT_AGENT_JS = String.raw`(() => {
-  if (window.__qaiAgent === 3) return 'ok';
-  window.__qaiAgent = 3;
+  if (window.__qaiAgent === 4) return 'ok';
+  window.__qaiAgent = 4;
   window.__qaiEvents = [];
   window.__qaiRefs = {};
   window.__qaiCtx = { itemIndex: -1, prompt: '', at: 0 };
@@ -1905,20 +1905,46 @@ const CHAT_AGENT_JS = String.raw`(() => {
       }
     } catch (_) {}
   }, true);
-  document.addEventListener('click', (e) => {
+  // Muse 的「保存/下载」在更多选项菜单里是 <div role="menuitem">保存</div>（不是 button），
+  // 且 Radix 菜单在 pointerup 就选中；必须在 pointerup + click 捕获阶段同时拦住，否则会直接下载到电脑。
+  let qaiLastHit = ''; let qaiLastHitAt = 0;
+  const qaiLabelOf = (el) => {
     try {
-      const t = e.target;
-      const btn = t && t.closest ? t.closest('button,a,[role="button"]') : null;
+      return [el.getAttribute && el.getAttribute('aria-label'), el.getAttribute && el.getAttribute('title'), el.innerText]
+        .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    } catch (_) { return ''; }
+  };
+  const qaiFindSaveBtn = (t) => {
+    if (!t || !t.closest) return null;
+    const direct = t.closest('button,a,[role="button"],[role="menuitem"],[role="option"],[role="menuitemradio"],[data-slot="dropdown-menu-item"],li');
+    if (direct) return direct;
+    let el = t;
+    for (let k = 0; k < 6 && el && el !== document.body; k++, el = el.parentElement) {
+      const lab = qaiLabelOf(el);
+      if (lab.length <= 24 && /^(保存|下载|保存视频|下载视频|保存到电脑|save|download)/i.test(lab)) return el;
+    }
+    return null;
+  };
+  const qaiHandleSave = (e) => {
+    try {
+      const btn = qaiFindSaveBtn(e.target);
       if (!btn) return;
-      const label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + (btn.innerText || '')).replace(/\s+/g, ' ').trim();
-      if (!/下载|保存|download|save/i.test(label)) return;
+      const label = qaiLabelOf(btn);
+      if (!label || label.length > 24) return;
+      if (!/^(保存|下载|save|download)/i.test(label)) return;
       if (/下载\s*Muse|download\s+muse|chrome\s*extension|扩展程序|安装应用/i.test(label)) return;
+      const now = Date.now();
+      const sig = label + '|' + (window.__qaiCtx ? window.__qaiCtx.itemIndex : -1);
+      const dup = sig === qaiLastHit && now - qaiLastHitAt < 900;
+      qaiLastHit = sig; qaiLastHitAt = now;
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      if (dup) return;
       const dlg = btn.closest('[role="dialog"]');
       const list = msgs();
       let item = btn.closest('[data-message-item]');
-      if (!item && window.__qaiCtx && Date.now() - window.__qaiCtx.at < 180000) {
+      if (!item && window.__qaiCtx && now - window.__qaiCtx.at < 300000) {
         const cand = list[window.__qaiCtx.itemIndex];
-        if (cand) item = cand;
+        if (cand && cand.querySelector('video,[data-hatch-video-wrapper],img')) item = cand;
       }
       if (!item) {
         for (let k = list.length - 1; k >= 0; k--) {
@@ -1926,11 +1952,13 @@ const CHAT_AGENT_JS = String.raw`(() => {
         }
       }
       const idx = item ? list.indexOf(item) : -1;
-      const ev = { id: 'q' + Date.now() + Math.random().toString(36).slice(2, 7), type: 'work', itemIndex: idx, inDialog: !!dlg, prompt: item ? promptForItem(item) : inputPrompt(), label: label.slice(0, 80), at: Date.now() };
+      const ev = { id: 'q' + now + Math.random().toString(36).slice(2, 7), type: 'work', itemIndex: idx, inDialog: !!dlg, prompt: item ? promptForItem(item) : inputPrompt(), label: label.slice(0, 80), at: now };
       window.__qaiEvents.push(ev);
-      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      setTimeout(() => { try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (_) {} }, 40);
     } catch (_) {}
-  }, true);
+  };
+  document.addEventListener('pointerup', qaiHandleSave, true);
+  document.addEventListener('click', qaiHandleSave, true);
   document.addEventListener('change', (e) => {
     try {
       const inp = e.target;
