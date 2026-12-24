@@ -1854,8 +1854,8 @@ function bindWorksUi(): void {
 
 /* ================= 原生池自动保存到成品库（成员点 Muse 保存/下载 或 上传参考素材时入库） ================= */
 const CHAT_AGENT_JS = String.raw`(() => {
-  if (window.__qaiAgent === 6) return 'ok';
-  window.__qaiAgent = 6;
+  if (window.__qaiAgent === 7) return 'ok';
+  window.__qaiAgent = 7;
   window.__qaiEvents = [];
   window.__qaiRefs = {};
   window.__qaiCtx = { itemIndex: -1, prompt: '', at: 0 };
@@ -1864,6 +1864,7 @@ const CHAT_AGENT_JS = String.raw`(() => {
   window.__qaiB64 = '';
   window.__qaiMeta = {};
   window.__qaiPrompt = '';
+  window.__qaiUpload = null;
   const msgs = () => Array.from(document.querySelectorAll('[role="log"] [data-message-item]'));
   const inputPrompt = () => {
     try {
@@ -2117,6 +2118,7 @@ const CHAT_AGENT_JS = String.raw`(() => {
         const f = window.__qaiRefs[fileId];
         if (!f) throw new Error('参考文件已失效，请重新选择上传');
         const mime = f.type || '';
+        window.__qaiBlob = f;
         window.__qaiB64 = await readDataUrl(f);
         window.__qaiMeta = { kind: (mime.indexOf('video') === 0) ? 'video-reference' : 'reference', mime: mime || 'image/png', size: f.size || 0, name: f.name || '' };
         window.__qaiJob = { done: true, ok: true };
@@ -2127,6 +2129,23 @@ const CHAT_AGENT_JS = String.raw`(() => {
     return 'started';
   };
   window.__qaiJobState = () => JSON.stringify(window.__qaiJob || { done: true, ok: false, error: 'no job' });
+  // 直传：页面直接 POST 二进制到服务器（no-cors，凭据在 URL 里），不再走 base64 分片 + 二次上传
+  window.__qaiUploadState = () => JSON.stringify(window.__qaiUpload || { done: true, ok: false, error: 'no upload' });
+  window.__qaiUploadWork = (url) => {
+    window.__qaiUpload = { done: false, ok: false, error: '' };
+    (async () => {
+      try {
+        const blob = window.__qaiBlob;
+        if (!blob) throw new Error('没有可上传的文件内容');
+        const body = new Blob([blob], { type: 'text/plain' });
+        await fetch(url, { method: 'POST', mode: 'no-cors', body, cache: 'no-store' });
+        window.__qaiUpload = { done: true, ok: true };
+      } catch (err) {
+        window.__qaiUpload = { done: true, ok: false, error: String((err && err.message) || err) };
+      }
+    })();
+    return 'started';
+  };
   window.__qaiTakeEvents = () => { const ev = window.__qaiEvents || []; window.__qaiEvents = []; return JSON.stringify(ev); };
   return 'ok';
 })()`;
@@ -2135,7 +2154,7 @@ let chatWatchTimer: number | undefined;
 let chatPollBusy = false;
 function ensureChatWatcher(): void {
   if (chatWatchTimer !== undefined) return;
-  chatWatchTimer = window.setInterval(() => { void pollChatEvents(); }, 2500);
+  chatWatchTimer = window.setInterval(() => { void pollChatEvents(); }, 600);
 }
 async function chatEval(uuid: string, js: string): Promise<string> {
   return await invoke<string>("qiang_chat_eval", { uuid, js });
@@ -2149,12 +2168,17 @@ function extractKeywords(text: string): string[] {
   }
   return out;
 }
+let chatPollTick = 0;
 async function pollChatEvents(): Promise<void> {
   if (chatPollBusy || !state.user) return;
   chatPollBusy = true;
   try {
+    chatPollTick += 1;
+    // 正在看的号每 0.6s 查一次（保存/上传一出现就处理），其余号每 3s 兜底扫一次
+    const full = state.tiled || chatPollTick % 5 === 0;
     const seen = new Set<string>();
     for (const w of state.windows) {
+      if (!full && w.id !== state.activeId) continue;
       const uuid = localUuidFor(w.id);
       if (!uuid || seen.has(uuid)) continue;
       seen.add(uuid);
@@ -2167,8 +2191,8 @@ async function pollChatEvents(): Promise<void> {
   } finally { chatPollBusy = false; }
 }
 async function waitChatJob(uuid: string): Promise<any> {
-  for (let i = 0; i < 110; i++) {
-    await new Promise<void>((r) => setTimeout(r, 400));
+  for (let i = 0; i < 240; i++) {
+    await new Promise<void>((r) => setTimeout(r, 150));
     let st: any = {};
     try { st = JSON.parse((await chatEval(uuid, "window.__qaiJobState ? window.__qaiJobState() : '{}'")) || "{}"); } catch { continue; }
     if (!st || !st.done) continue;
@@ -2190,23 +2214,70 @@ async function readChatB64(uuid: string): Promise<string> {
   }
   return parts.join("").replace(/^data:[^,]*,/, "");
 }
+/* 快速入库：先向服务器申请一次性直传凭据（做完归属校验并暂存提示词），
+   让 Muse 页面直接把视频/图片二进制 POST 到服务器（不走 base64 分片、不再经由本机二次上传）；
+   任何一步失败自动回退旧通道（base64 → /api/muse/native-save）。 */
+async function uploadNativeFast(uuid: string, payload: Record<string, any>, fallback: () => Promise<any>): Promise<any> {
+  let job: any = null;
+  try {
+    job = await api("/api/muse/native-upload-token", "POST", payload);
+  } catch {
+    return await fallback();
+  }
+  if (!job || !job.ok || !job.url || !job.token) return await fallback();
+  let hard: Error | null = null;
+  try {
+    await chatEval(uuid, "window.__qaiUploadWork(" + JSON.stringify(String(job.url)) + ")");
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline) {
+      await new Promise<void>((r) => setTimeout(r, 350));
+      let st: any = {};
+      try { st = JSON.parse((await chatEval(uuid, "window.__qaiUploadState ? window.__qaiUploadState() : '{}'")) || "{}"); } catch { continue; }
+      if (!st || !st.done) continue;
+      if (!st.ok) break; // 页面直传失败 → 回退旧通道
+      // 页面侧请求已结束（服务器已读完并处理），读取入库结果
+      for (let k = 0; k < 12; k++) {
+        try {
+          const rr = await api("/api/muse/native-upload-result?t=" + encodeURIComponent(String(job.token)), "GET");
+          if (rr && rr.done) {
+            if (rr.ok) return rr;
+            hard = new Error(String(rr.error || "入库失败"));
+            break;
+          }
+        } catch { /* 再等一次 */ }
+        await new Promise<void>((r) => setTimeout(r, 250));
+      }
+      break;
+    }
+  } catch { /* 页面脚本异常/窗口关闭 → 回退 */ }
+  finally {
+    try { await chatEval(uuid, "window.__qaiUpload=null;'ok'"); } catch { /* ignore */ }
+  }
+  if (hard) throw hard;
+  return await fallback();
+}
 async function handleChatEvent(accountId: string, uuid: string, ev: any): Promise<void> {
   if (!ev || !ev.id) return;
   try {
     if (ev.type === "ref") {
+      const prompt = String(ev.prompt || "").slice(0, 2000);
+      toast("正在保存参考素材到成品库…");
       await chatEval(uuid, "window.__qaiStartRef(" + JSON.stringify(String(ev.fileId || "")) + ")");
       const meta = await waitChatJob(uuid);
-      const b64 = await readChatB64(uuid);
-      const prompt = String(ev.prompt || "").slice(0, 2000);
-      const res = await api("/api/muse/native-save", "POST", {
+      const payload = {
         accountId, type: "ref", kind: meta.kind, mime: meta.mime,
-        name: String(ev.name || "") || undefined, prompt, keywords: extractKeywords(prompt), mediaBase64: b64,
-      });
+        name: String(ev.name || "") || undefined, prompt, keywords: extractKeywords(prompt),
+      };
+      const fallback = async () => {
+        const b64 = await readChatB64(uuid);
+        return await api("/api/muse/native-save", "POST", { ...payload, mediaBase64: b64 });
+      };
+      const res = await uploadNativeFast(uuid, payload, fallback);
       toast(res && res.duplicate ? "这份参考素材已经在成品库里了" : "参考素材已保存到成品库");
     } else {
+      toast("正在保存成品到成品库…");
       await chatEval(uuid, "window.__qaiStartWork(" + (Number(ev.itemIndex) >= 0 ? Number(ev.itemIndex) : -1) + ")");
       const meta = await waitChatJob(uuid);
-      const b64 = await readChatB64(uuid);
       const userPrompt = String(ev.prompt || "").slice(0, 2000);
       let livePrompt = "";
       try { livePrompt = String(await chatEval(uuid, "String(window.__qaiPrompt || '')") || "").slice(0, 2800); } catch { livePrompt = ""; }
@@ -2218,18 +2289,23 @@ async function handleChatEvent(accountId: string, uuid: string, ev: any): Promis
         prompt = videoPrompt + "\n\n【用户需求】" + userPrompt;
       }
       prompt = prompt.slice(0, 4000);
-      const res = await api("/api/muse/native-save", "POST", {
+      const payload = {
         accountId, type: "work", kind: meta.kind, mime: meta.mime,
-        prompt, keywords: extractKeywords(prompt), mediaBase64: b64,
+        prompt, keywords: extractKeywords(prompt),
         duration: Number(meta.duration) || 0, messageId: String(ev.label || "") + "@" + String(ev.at || ""),
-      });
+      };
+      const fallback = async () => {
+        const b64 = await readChatB64(uuid);
+        return await api("/api/muse/native-save", "POST", { ...payload, mediaBase64: b64 });
+      };
+      const res = await uploadNativeFast(uuid, payload, fallback);
       toast(res && res.duplicate ? "这个成品已经在成品库里了" : "已保存到成品库，并记入任务中心");
     }
     if (state.tab === "works") void loadWorks(true);
   } catch (e) {
     toast(`保存到成品库失败：${String(e)}`);
   } finally {
-    try { await chatEval(uuid, "window.__qaiBlob=null;window.__qaiB64='';window.__qaiJob=null;window.__qaiPrompt='';'ok'"); } catch { /* ignore */ }
+    try { await chatEval(uuid, "window.__qaiBlob=null;window.__qaiB64='';window.__qaiJob=null;window.__qaiPrompt='';window.__qaiUpload=null;'ok'"); } catch { /* ignore */ }
   }
 }
 

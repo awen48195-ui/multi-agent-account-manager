@@ -117,6 +117,20 @@ fn windows_pid_alive(pid: u32) -> bool {
 struct QiangSessionState {
   base_url: Mutex<Option<String>>,
   cookie: Mutex<Option<String>>,
+  client: Mutex<Option<reqwest::Client>>,
+}
+
+// 复用同一个 HTTP 客户端与连接池（之前每次调用都新建客户端 → 每次重新 TLS 握手，弱网下单次请求多 1 秒左右）
+fn qiang_http_client(state: &Arc<QiangSessionState>) -> Result<reqwest::Client, String> {
+  let mut guard = state.client.lock().unwrap();
+  if let Some(client) = guard.as_ref() {
+    return Ok(client.clone());
+  }
+  let client = platform::new_reqwest_client_builder()
+    .build()
+    .map_err(|e| e.to_string())?;
+  *guard = Some(client.clone());
+  Ok(client)
 }
 
 fn qiang_http_error(status: reqwest::StatusCode, body: &str) -> String {
@@ -142,7 +156,7 @@ async fn qiang_login(
   if !base.starts_with("http://") && !base.starts_with("https://") {
     return Err("QiangAI 地址必须以 http:// 或 https:// 开头".to_string());
   }
-  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let client = qiang_http_client(state.inner())?;
   let response = client
     .post(format!("{base}/api/login"))
     .json(&serde_json::json!({ "username": username, "password": password }))
@@ -178,7 +192,7 @@ async fn qiang_fetch_accounts(
 ) -> Result<serde_json::Value, String> {
   let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
   let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
-  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let client = qiang_http_client(state.inner())?;
   let response = client
     .get(format!("{base}/api/muse/desktop-client-accounts"))
     .header(reqwest::header::COOKIE, cookie)
@@ -197,7 +211,7 @@ async fn qiang_fetch_accounts(
 async fn qiang_fetch_bundle(state: State<'_, Arc<QiangSessionState>>) -> Result<String, String> {
   let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
   let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
-  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let client = qiang_http_client(state.inner())?;
   let response = client
     .get(format!("{base}/api/muse/desktop-bundle.maam"))
     .header(reqwest::header::COOKIE, cookie)
@@ -220,7 +234,7 @@ async fn qiang_fetch_bundle_selected(
 ) -> Result<String, String> {
   let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
   let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
-  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let client = qiang_http_client(state.inner())?;
   let response = client
     .post(format!("{base}/api/muse/desktop-bundle.maam"))
     .header(reqwest::header::COOKIE, cookie)
@@ -430,7 +444,7 @@ async fn qiang_api(
   if !path.starts_with("/api/") {
     return Err("非法接口路径".to_string());
   }
-  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let client = qiang_http_client(state.inner())?;
   let url = format!("{base}{path}");
   let mut req = match method.to_uppercase().as_str() {
     "POST" => {
@@ -473,7 +487,7 @@ async fn qiang_wall_jpg(
   use base64::Engine;
   let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
   let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
-  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let client = qiang_http_client(state.inner())?;
   let enc = url::form_urlencoded::Serializer::new(String::new())
     .append_pair("profileId", &profile_id).finish();
   let url = format!("{base}/api/muse/desktop-wall.jpg?{enc}");
@@ -502,7 +516,7 @@ async fn qiang_asset_data(
   }
   let base = state.base_url.lock().unwrap().clone().ok_or_else(|| "请先连接 QiangAI".to_string())?;
   let cookie = state.cookie.lock().unwrap().clone().ok_or_else(|| "会话已失效，请重新登录".to_string())?;
-  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let client = qiang_http_client(state.inner())?;
   let mut url = format!("{base}/api/assets/{asset_id}/media");
   if let Some(w) = width { url.push_str(&format!("?w={w}")); }
   let response = client.get(url).header(reqwest::header::COOKIE, cookie)
@@ -541,7 +555,7 @@ async fn qiang_asset_download(
     return Err("保存目录无效".to_string());
   }
   std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败：{e}"))?;
-  let client = platform::new_reqwest_client_builder().build().map_err(|e| e.to_string())?;
+  let client = qiang_http_client(state.inner())?;
   let url = format!("{base}/api/assets/{asset_id}/media?download=1&trim=0");
   let response = client.get(url).header(reqwest::header::COOKIE, cookie)
     .send().await.map_err(|e| format!("下载失败：{e}"))?;
