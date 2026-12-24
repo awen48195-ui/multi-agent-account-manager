@@ -1033,7 +1033,8 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
   const detail0 = state.bundleDetail.get(String(id));
   const serverHasCookies = Boolean((detail0 as any)?.hasCookies);
   // 本机没有该号 → 首次按需载入；本机未登录但号池已有登录态（如远程登录过）→ 只重导这一个号
-  if (!uuid || (localAcc0 && localAcc0.authState === "logged_out" && serverHasCookies)) {
+  const needReimport = Boolean(uuid) && Boolean(localAcc0 && localAcc0.authState === "logged_out" && serverHasCookies);
+  if (!uuid || needReimport) {
     toast(uuid ? `正在导入 ${nm} 的最新登录态…` : `首次打开 ${nm}，正在载入到本机…`);
     try { uuid = await ensureLocalAccount(id, { force: Boolean(uuid) }); } catch (e) { toast(`载入失败：${String(e)}`); return; }
     if (!uuid) { toast("该号还没同步好，请稍后重试或点「刷新」"); return; }
@@ -1056,6 +1057,10 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
       if (seq !== nativeOpenSeq) return;
       const snap = await invoke<ManagerState>("switch_account", { providerId: "muse", uuid });
       if (seq !== nativeOpenSeq) return;
+      if (needReimport) {
+        // switch_account 对“已经是当前号”会直接返回不刷新，这里再重载一次确保新 Cookie 生效
+        try { await invoke("qiang_reload_tile", { providerId: "muse", uuid }); } catch { /* ignore */ }
+      }
       if (snap && (snap as any).notice) toast(String((snap as any).notice));
       else toast("已切到该号原生窗口；点左侧其他号可随时切换");
     } catch (e) { if (seq === nativeOpenSeq) toast(`打开失败：${String(e)}`); }
