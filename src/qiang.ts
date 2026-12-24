@@ -1696,10 +1696,10 @@ function stepWorkPreview(dir: -1 | 1): void {
 function workEditHtml(): string {
   const e = state.workEdit;
   if (!e) return "";
-  return `<div class="modal-mask" id="work-edit-mask"><div class="modal-box" style="width:min(580px,94vw)">
+  return `<div class="modal-mask" id="work-edit-mask"><div class="modal-box" style="width:min(800px,95vw)">
     <div class="modal-head"><b>修改成品信息</b><button type="button" id="work-edit-cancel">×</button></div>
     <div class="field"><label>成品名称</label><input id="work-edit-name" maxlength="120" value="${esc(e.name)}" /></div>
-    <div class="field"><label>提示词（关键词信息）</label><textarea id="work-edit-prompt" rows="5" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit;resize:vertical">${esc(e.prompt)}</textarea></div>
+    <div class="field"><label>提示词（关键词信息）</label><textarea id="work-edit-prompt" rows="14" style="width:100%;min-height:320px;max-height:62vh;border:1px solid var(--border);border-radius:8px;padding:10px 11px;font:inherit;font-size:13px;line-height:1.65;resize:vertical">${esc(e.prompt)}</textarea></div>
     <div class="field"><label>关键词（逗号或顿号分隔，最多 12 个）</label><input id="work-edit-keywords" value="${esc(e.keywords)}" placeholder="如 长发、海边、暖光" /></div>
     <div class="bundle-foot"><button type="button" class="btn" id="work-edit-save" ${e.busy ? "disabled" : ""}>${e.busy ? "保存中…" : "保存"}</button></div>
   </div></div>`;
@@ -1854,8 +1854,8 @@ function bindWorksUi(): void {
 
 /* ================= 原生池自动保存到成品库（成员点 Muse 保存/下载 或 上传参考素材时入库） ================= */
 const CHAT_AGENT_JS = String.raw`(() => {
-  if (window.__qaiAgent === 4) return 'ok';
-  window.__qaiAgent = 4;
+  if (window.__qaiAgent === 5) return 'ok';
+  window.__qaiAgent = 5;
   window.__qaiEvents = [];
   window.__qaiRefs = {};
   window.__qaiCtx = { itemIndex: -1, prompt: '', at: 0 };
@@ -1886,6 +1886,53 @@ const CHAT_AGENT_JS = String.raw`(() => {
       }
       return inputPrompt();
     } catch (_) { return inputPrompt(); }
+  };
+  // 找出 Muse 这一轮写出的「视频提示词」：支持同一条消息正文、上一段 assistant 文本、代码块、以及带“提示词/Prompt”标签的写法
+  const qaiLineClean = (el) => {
+    let t = String((el && el.innerText) || '');
+    t = t.replace(/视频时长[：:][^\n]*/g, ' ')
+      .replace(/(^|\n)\s*\d{1,2}:\d{2}\s*(\n|$)/g, '\n')
+      .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    t = t.replace(/^你[：:]\s*/, '').trim();
+    return t;
+  };
+  const qaiPromptFromText = (t) => {
+    if (!t) return '';
+    const m = String(t).match(/(?:视频)?提示词\s*(?:如下|是|为)?\s*[:：]?\s*([\s\S]+)/i) || String(t).match(/\bprompt\s*[:：]\s*([\s\S]+)/i);
+    if (m && m[1] && m[1].trim().length >= 12) return m[1].trim();
+    return '';
+  };
+  const qaiVideoPromptFor = (item) => {
+    try {
+      const list = msgs();
+      const i = item ? list.indexOf(item) : -1;
+      if (i < 0) return '';
+      const group = [];
+      for (let k = i; k >= 0; k--) {
+        const el = list[k];
+        if (String(el.getAttribute('data-message-role') || '').toLowerCase() === 'user') break;
+        group.unshift(el);
+      }
+      for (let k = i + 1; k < list.length; k++) {
+        const el = list[k];
+        if (String(el.getAttribute('data-message-role') || '').toLowerCase() === 'user') break;
+        group.push(el);
+      }
+      let best = '';
+      const take = (val) => { const v = String(val || '').trim(); if (v.length >= 12 && v.length > best.length) best = v; };
+      for (const el of group) {
+        Array.from(el.querySelectorAll('pre, code')).forEach((x) => {
+          const c = String(x.textContent || '').trim();
+          if (c.length >= 20) take(qaiPromptFromText(c) || c);
+        });
+        const t = qaiLineClean(el);
+        if (t.length < 12) continue;
+        const marked = qaiPromptFromText(t);
+        if (marked) take(marked);
+        else if (el === item && t.length >= 16) take(t);
+      }
+      return best.slice(0, 2800);
+    } catch (_) { return ''; }
   };
   const readDataUrl = (blob) => new Promise((resolve, reject) => {
     try {
@@ -1952,7 +1999,7 @@ const CHAT_AGENT_JS = String.raw`(() => {
         }
       }
       const idx = item ? list.indexOf(item) : -1;
-      const ev = { id: 'q' + now + Math.random().toString(36).slice(2, 7), type: 'work', itemIndex: idx, inDialog: !!dlg, prompt: item ? promptForItem(item) : inputPrompt(), label: label.slice(0, 80), at: now };
+      const ev = { id: 'q' + now + Math.random().toString(36).slice(2, 7), type: 'work', itemIndex: idx, inDialog: !!dlg, prompt: item ? promptForItem(item) : inputPrompt(), videoPrompt: item ? qaiVideoPromptFor(item) : '', label: label.slice(0, 80), at: now };
       window.__qaiEvents.push(ev);
       setTimeout(() => { try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (_) {} }, 40);
     } catch (_) {}
@@ -2130,7 +2177,14 @@ async function handleChatEvent(accountId: string, uuid: string, ev: any): Promis
       await chatEval(uuid, "window.__qaiStartWork(" + (Number(ev.itemIndex) >= 0 ? Number(ev.itemIndex) : -1) + ")");
       const meta = await waitChatJob(uuid);
       const b64 = await readChatB64(uuid);
-      const prompt = String(ev.prompt || "").slice(0, 2000);
+      const userPrompt = String(ev.prompt || "").slice(0, 2000);
+      const videoPrompt = String(ev.videoPrompt || "").slice(0, 2800);
+      // 优先用 Muse 写出的视频提示词；同时保留用户需求（不含重复内容时）
+      let prompt = videoPrompt || userPrompt;
+      if (videoPrompt && userPrompt && !videoPrompt.includes(userPrompt) && !userPrompt.includes(videoPrompt)) {
+        prompt = videoPrompt + "\n\n【用户需求】" + userPrompt;
+      }
+      prompt = prompt.slice(0, 4000);
       const res = await api("/api/muse/native-save", "POST", {
         accountId, type: "work", kind: meta.kind, mime: meta.mime,
         prompt, keywords: extractKeywords(prompt), mediaBase64: b64,
