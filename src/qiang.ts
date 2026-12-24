@@ -72,7 +72,6 @@ const state = {
   worksMember: "all",
   worksSearch: "",
   workThumbs: {} as Record<string, string>,
-  workDims: {} as Record<string, { w: number; h: number }>,
   workPreview: null as null | { id: string; kind: string; name: string; url?: string; loading?: boolean; error?: string },
   workEdit: null as null | { id: string; name: string; prompt: string; keywords: string; busy?: boolean },
 };
@@ -1595,7 +1594,7 @@ function renderWorks(): string {
     const isRef = workKindGroup(w.kind) === "ref";
     const ph = isVideo ? "▶ 视频" : (isRef ? "参考素材" : "图片");
     return `<div class="work-card" data-work-card="${esc(w.id)}">
-      <div class="work-thumb" data-work-open="${esc(w.id)}" data-work-thumb="${esc(w.id)}"${workRatioStyle(w.id)} title="点击查看完整画面">
+      <div class="work-thumb" data-work-open="${esc(w.id)}" data-work-thumb="${esc(w.id)}" title="点击查看完整画面">
         ${thumb ? `<img src="${thumb}" alt="" draggable="false" />` : `<span class="work-thumb-ph">${ph}</span>`}${workBadgeHtml(w)}<span class="work-view-hint">点击查看</span>
       </div>
       <div class="work-info">
@@ -1624,12 +1623,6 @@ function renderWorks(): string {
     </div>
     <div class="works-kinds">${kinds.map(([k, label]) => `<button type="button" class="wtab ${state.worksKind === k ? "active" : ""}" data-work-kind="${k}">${label}</button>`).join("")}<span class="works-count">共 ${list.length} 个</span></div>
     ${list.length ? `<div class="works-grid">${cards}</div>` : `<div class="works-empty">${state.works.length ? "没有匹配的成品" : emptyText}</div>`}`;
-}
-function workRatioStyle(id: string): string {
-  const d = state.workDims[id];
-  if (!d || !d.w || !d.h) return "";
-  const r = Math.min(2, Math.max(0.5, d.w / d.h));
-  return ` style="aspect-ratio:${r.toFixed(4)}"`;
 }
 function workPreviewHtml(): string {
   const p = state.workPreview;
@@ -1718,8 +1711,6 @@ function applyWorkThumb(w: Work, url: string): void {
   for (const el of Array.from(cards)) {
     if (el.dataset.workThumb !== w.id) continue;
     el.innerHTML = `<img src="${url}" alt="" draggable="false" />${workBadgeHtml(w)}<span class="work-view-hint">点击查看</span>`;
-    const d = state.workDims[w.id];
-    if (d) el.style.aspectRatio = `${Math.min(2, Math.max(0.5, d.w / d.h)).toFixed(4)}`;
   }
 }
 function hydrateWorkThumbs(): void {
@@ -1731,13 +1722,7 @@ function hydrateWorkThumbs(): void {
     workThumbLoading.add(w.id);
     invoke<string>("qiang_asset_data", { assetId: w.id, width: 480 }).then((url) => {
       state.workThumbs[w.id] = url;
-      const probe = new Image();
-      probe.onload = () => {
-        if (probe.naturalWidth && probe.naturalHeight) state.workDims[w.id] = { w: probe.naturalWidth, h: probe.naturalHeight };
-        applyWorkThumb(w, url);
-      };
-      probe.onerror = () => applyWorkThumb(w, url);
-      probe.src = url;
+      applyWorkThumb(w, url);
     }).catch(() => undefined).finally(() => {
       workThumbLoading.delete(w.id);
       hydrateWorkThumbs();
