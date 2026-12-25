@@ -3312,6 +3312,7 @@ impl SessionManager {
       .keys()
       .filter(|k| {
         *k != keep_key
+          && !webview_lifecycle::warm_keep_contains(&k.uuid)
           && Self::proxy_group_for_key(locked, k) == target_group
           && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
           && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
@@ -3341,6 +3342,7 @@ impl SessionManager {
         .iter()
         .filter(|(k, _)| {
           Some(*k) != protect
+          && !webview_lifecycle::warm_keep_contains(&k.uuid)
             && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
             && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
             && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
@@ -3358,8 +3360,9 @@ impl SessionManager {
   }
 
   #[cfg_attr(not(desktop), allow(dead_code))]
-  fn effective_max_warm_views(settings: &AppSettings) -> usize {
-    normalize_max_warm_desktop_views(settings.max_warm_desktop_views).max(24) as usize
+  fn effective_max_warm_views(_settings: &AppSettings) -> usize {
+    // 常驻白名单（绑定给自己的号）+ 最多 1 个临时号（当前点击的非白名单号）
+    (webview_lifecycle::warm_keep_count() + 1).clamp(1, 24)
   }
 
   #[cfg(desktop)]
@@ -3379,6 +3382,7 @@ impl SessionManager {
           .iter()
           .filter(|(k, entry)| {
             entry.paint_ready
+            && !webview_lifecycle::warm_keep_contains(&k.uuid)
               && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
               && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
               && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
@@ -3425,6 +3429,7 @@ impl SessionManager {
           .iter()
           .filter(|(k, entry)| {
             entry.paint_ready
+            && !webview_lifecycle::warm_keep_contains(&k.uuid)
               && entry.last_used_ms > 0
               && now.saturating_sub(entry.last_used_ms) >= idle_ms
               && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
@@ -3470,6 +3475,7 @@ impl SessionManager {
             !entry.suspended.load(Ordering::SeqCst)
               && entry.paint_ready
               && entry.popup_label.is_none()
+              && !webview_lifecycle::warm_keep_contains(&k.uuid)
               && entry.last_used_ms > 0
               && now.saturating_sub(entry.last_used_ms) >= 180_000
               && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)

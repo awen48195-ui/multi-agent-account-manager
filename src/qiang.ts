@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-type QiangUser = { name: string; username: string; role: string };
+type QiangUser = { id?: string; name: string; username: string; role: string };
 type QiangLoginResult = { user: QiangUser };
 type AssignedAccount = { id: string; name: string; email: string; label: string; uuid?: string };
 type AssignedResult = { accounts: AssignedAccount[] };
@@ -193,8 +193,9 @@ function topControls(): string {
 }
 
 function tilePageCount(): number {
-  if (!state.windows.length) return 1;
-  return Math.max(1, Math.ceil(state.windows.length / state.cols));
+  const list = boundWindows();
+  if (!list.length) return 1;
+  return Math.max(1, Math.ceil(list.length / state.cols));
 }
 function clampTilePage(): void {
   const max = tilePageCount() - 1;
@@ -298,6 +299,34 @@ function localUuidFor(winId: string): string {
   const acc = state.accounts.find((a) => a.providerId === "muse" && a.alias === winId);
   return acc?.uuid || "";
 }
+/* ===== 号窗内存策略：绑定给自己的号常驻，其它号点开才加载、离开即回收 ===== */
+function boundWindows(): Win[] {
+  const uid = String(state.user?.id || "");
+  if (!uid) return [];
+  return state.windows.filter((w) => String(w.ownerId || "") === uid);
+}
+function boundWarmUuids(): string[] {
+  return boundWindows().map((w) => localUuidFor(w.id)).filter(Boolean);
+}
+let warmKeepTimer: number | undefined;
+let warmKeepBusy = false;
+let warmKeepDirty = false;
+function syncWarmKeep(delay = 200): void {
+  if (warmKeepTimer !== undefined) window.clearTimeout(warmKeepTimer);
+  warmKeepTimer = window.setTimeout(() => { warmKeepTimer = undefined; void applyWarmKeep(); }, delay);
+}
+async function applyWarmKeep(): Promise<void> {
+  if (warmKeepBusy) { warmKeepDirty = true; return; }
+  warmKeepBusy = true;
+  try {
+    await invoke<number>("qiang_set_warm_keep", { uuids: boundWarmUuids() });
+  } catch { /* ignore */ }
+  finally {
+    warmKeepBusy = false;
+    if (warmKeepDirty) { warmKeepDirty = false; syncWarmKeep(60); }
+  }
+}
+
 function pct(value: unknown): number | null {
   const n = Number(value);
   return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
@@ -503,7 +532,7 @@ function renderWorkbench(): void {
     <div class="body ${showSidebar ? "" : "no-sidebar"}">
       ${showSidebar ? sidebarHtml() : ""}
       <div class="main ${state.tab === "overview" && state.tiled ? "tiled" : ""}" data-tab="${state.tab}">
-        ${state.tab === "overview" ? renderOverview(wins) : ""}
+        ${state.tab === "overview" ? renderOverview(boundWindows()) : ""}
         ${state.tab === "pool" ? renderPool(wins) : ""}
         ${state.tab === "assign" ? renderAssign() : ""}
         ${state.tab === "works" ? renderWorks() : ""}
@@ -577,7 +606,7 @@ function renderOverview(wins: Win[]): string {
     : "";
   const exit = `<div class="exit-status">出口：上号器${state.connected ? "已连接" : "未连接"} · <b>${wins.filter(w => w.running).length}</b> 个窗口在线 · ${state.tiled ? "原生画面已铺满（可直接在画面上操作）" : "正在载入原生画面…"}${pageInfo}</div>`;
   if (!wins.length) {
-    return `<div class="empty">当前没有分配给你的 Muse 号。让管理员在「分配原生号」里分配，或点「刷新」。</div>`;
+    return `<div class="empty">没有归属你的号（多屏只常驻显示绑定给自己的号）。其它成员的或未分配的号，请在左侧账号池点开单独使用，点开时才加载、切走即释放。</div>`;
   }
   const gridCols = state.maximizedId ? 1 : (state.cols === 1 ? 1 : 2);
   const visible = state.tiled
@@ -691,7 +720,7 @@ async function bindWorkbench(): Promise<void> {
         state.activeId = ""; state.focusId = ""; state.tiled = false; state.maximizedId = "";
         if (next === "overview") clampTilePage();
         renderWorkbench();
-        if (next !== "overview") void invoke("qiang_back").catch(() => undefined);
+        if (next !== "overview") void invoke("qiang_back").catch(() => undefined).then(() => syncWarmKeep(120));
         if (next === "assign") void loadAssign();
         if (next === "works") void loadWorks();
         if (next === "overview") void ensureAutoTile();
@@ -1040,7 +1069,7 @@ async function restoreTile(): Promise<void> {
 async function ensureAutoTile(): Promise<void> {
   if (state.tab !== "overview") return;
   if (state.tiled || state.activeId) return;
-  if (!state.windows.length) return;
+  if (!boundWindows().length) return;
   // 等一帧让 renderWorkbench 的 DOM 落地，再铺原生窗口
   await new Promise<void>(r => setTimeout(r, 60));
   if (state.tab !== "overview" || state.tiled || state.activeId) return;
@@ -1085,6 +1114,7 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
         // switch_account 对“已经是当前号”会直接返回不刷新，这里再重载一次确保新 Cookie 生效
         try { await invoke("qiang_reload_tile", { providerId: "muse", uuid }); } catch { /* ignore */ }
       }
+      syncWarmKeep(150);
       if (snap && (snap as any).notice) toast(String((snap as any).notice));
       else toast("已切到该号原生窗口；点左侧其他号可随时切换");
     } catch (e) { if (seq === nativeOpenSeq) toast(`打开失败：${String(e)}`); }
@@ -1095,7 +1125,7 @@ async function openNative(id: string, directUuid = ""): Promise<void> {
 function hideNativeViews(): void {
   state.activeId = "";
   state.tiled = false;
-  void invoke("qiang_back").catch(() => undefined);
+  void invoke("qiang_back").catch(() => undefined).then(() => syncWarmKeep(120));
 }
 
 /* 返回账号池（工作台）：明确回到账号池 tab，而不是停在添加/分配页 */
@@ -1123,7 +1153,7 @@ async function cycleTile(delta: number): Promise<void> {
 async function applyTile(): Promise<void> {
   clampTilePage();
   state.maximizedId = "";
-  const ordered = sortByAccountNo(state.windows);
+  const ordered = sortByAccountNo(boundWindows());
   const start = state.tilePage * state.cols;
   const wins = ordered.slice(start, start + state.cols);
   const missing = wins.filter(w => !localUuidFor(w.id));
@@ -1149,6 +1179,7 @@ async function applyTile(): Promise<void> {
       const offsetX = state.tab === "overview" ? 0 : 356;
       const n = await invoke<number>("qiang_tile", { uuids, cols, offsetX });
       if (seq !== tileApplySeq) return;
+      syncWarmKeep(120);
       toast(`已平铺 ${n} 个原生窗口（第 ${state.tilePage + 1}/${tilePageCount()} 组）`);
     } catch (e) { if (seq === tileApplySeq) toast(`平铺失败：${String(e)}`); }
   })();
@@ -1337,6 +1368,7 @@ async function refreshPoolMeta(): Promise<void> {
     }
     state.windows = normalizeDisplayLabels((windows.windows || []).map(enrichWindow));
     renderWorkbench();
+    syncWarmKeep();
   } catch { /* 下次刷新再补 */ }
 }
 
@@ -1441,6 +1473,7 @@ async function refreshAccountInfoInPlace(): Promise<void> {
     state.windows = normalizeDisplayLabels((windows.windows || []).map(enrichWindow));
     state.connected = Boolean(windows.connected);
     renderWorkbench();
+    syncWarmKeep();
   } catch { /* 下次再刷新 */ }
 }
 

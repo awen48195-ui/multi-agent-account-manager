@@ -652,6 +652,22 @@ async fn qiang_back(app: tauri::AppHandle) -> Result<(), String> {
   mgr.back_to_workbench(&app).await
 }
 
+/// 设置常驻白名单：白名单内（绑定给自己的）号保持常驻；其它号只在打开时临时创建。
+#[tauri::command]
+#[cfg(desktop)]
+async fn qiang_set_warm_keep(app: tauri::AppHandle, uuids: Vec<String>) -> Result<usize, String> {
+  let mgr = app.try_state::<Arc<SessionManager>>()
+    .ok_or_else(|| "号池未就绪".to_string())?;
+  let mgr = (*mgr).clone();
+  Ok(mgr.set_warm_keep_uuids(&app, uuids).await)
+}
+
+#[tauri::command]
+#[cfg(not(desktop))]
+async fn qiang_set_warm_keep(_uuids: Vec<String>) -> Result<usize, String> {
+  Ok(0)
+}
+
 /// 平铺窗口卡住时重载单个号的原生画面。
 #[tauri::command]
 #[cfg(desktop)]
@@ -4764,6 +4780,7 @@ pub fn run() {
       qiang_back,
       #[cfg(desktop)]
       qiang_reload_tile,
+      qiang_set_warm_keep,
       #[cfg(desktop)]
       qiang_set_download_dir,
       #[cfg(desktop)]

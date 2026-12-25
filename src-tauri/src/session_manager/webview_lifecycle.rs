@@ -1,6 +1,99 @@
 use super::*;
+use std::sync::{Mutex as StdMutex, OnceLock};
+
+fn warm_keep_registry() -> &'static StdMutex<HashSet<String>> {
+  static WARM_KEEP_REGISTRY: OnceLock<StdMutex<HashSet<String>>> = OnceLock::new();
+  WARM_KEEP_REGISTRY.get_or_init(|| StdMutex::new(HashSet::new()))
+}
+
+/// 该 uuid 是否属于「绑定给自己、常驻不销毁」的号（只对 muse 生效）。
+pub(super) fn warm_keep_contains(uuid: &str) -> bool {
+  warm_keep_registry()
+    .lock()
+    .map(|set| set.contains(uuid))
+    .unwrap_or(false)
+}
+
+pub(super) fn warm_keep_count() -> usize {
+  warm_keep_registry().lock().map(|set| set.len()).unwrap_or(0)
+}
 
 impl SessionManager {
+  /// 设置常驻白名单：白名单内的号保持常驻；非白名单且非当前/非平铺/非群聊占用的窗口立即回收。
+  #[cfg(desktop)]
+  pub async fn set_warm_keep_uuids(self: &Arc<Self>, app: &AppHandle, raw_uuids: Vec<String>) -> usize {
+    let mut next: HashSet<String> = HashSet::new();
+    for u in raw_uuids {
+      if let Some(n) = normalize_uuid(&u) {
+        next.insert(n);
+      }
+    }
+    if let Ok(mut reg) = warm_keep_registry().lock() {
+      *reg = next.clone();
+    }
+    let mut closed = 0usize;
+    let victims: Vec<AccountKey> = {
+      let locked = self.inner.lock().await;
+      locked
+        .warm_pool
+        .iter()
+        .filter(|(k, _)| {
+          !next.contains(&k.uuid)
+            && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
+            && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
+            && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
+        })
+        .map(|(k, _)| k.clone())
+        .collect()
+    };
+    for key in victims {
+      let removed = {
+        let mut locked = self.inner.lock().await;
+        let still = !next.contains(&key.uuid)
+          && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(&key)
+          && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == &key)
+          && locked.in_flight_group_members.get(&key).copied().unwrap_or(0) == 0;
+        if still {
+          locked.warm_pool.remove(&key)
+        } else {
+          None
+        }
+      };
+      if let Some(entry) = removed {
+        Self::close_warm_entry(app, entry);
+        closed += 1;
+      }
+    }
+    // 预热白名单内还没驻留的 muse 号（后台创建，不抢当前界面）
+    let tasks: Vec<AccountRecord> = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| {
+          if !a.provider_id.is_muse() || !next.contains(&a.uuid) || a.auth_state != AuthState::Authenticated {
+            return false;
+          }
+          let key = AccountKey { provider_id: a.provider_id.clone(), uuid: a.uuid.clone() };
+          !locked.warm_pool.contains_key(&key)
+            && !locked.store.pending_cleanup.contains(&key)
+            && !locked.prewarm_failed.contains(&key)
+        })
+        .cloned()
+        .collect()
+    };
+    for acc in tasks {
+      let _ = self.prewarm_desktop_account(app, acc).await;
+    }
+    closed
+  }
+
+  #[cfg(not(desktop))]
+  pub async fn set_warm_keep_uuids(self: &Arc<Self>, _app: &AppHandle, _raw_uuids: Vec<String>) -> usize {
+    0
+  }
+
   #[cfg(desktop)]
   #[cfg_attr(not(has_local_extensions), allow(dead_code))]
   pub async fn set_extra_desktop_webviews(
@@ -3303,6 +3396,9 @@ impl SessionManager {
           };
           let is_eligible_cold = |a: &&AccountRecord| {
             if a.provider_id.is_cue() || a.provider_id.is_xiaodou() || a.provider_id.is_dot() || a.provider_id.is_gemini() || a.lightweight_chat {
+              return false;
+            }
+            if a.provider_id.is_muse() && !warm_keep_contains(&a.uuid) {
               return false;
             }
             if !resolve_provider(&a.provider_id).is_some_and(|s| s.info.enabled) {

@@ -146,6 +146,7 @@
     "allow-qiang-untile",
     "allow-qiang-back",
     "allow-qiang-reload-tile",
+    "allow-qiang-set-warm-keep",
     "allow-qiang-set-download-dir",
     "allow-qiang-open-download-dir",
     "allow-qiang-open-admin",
