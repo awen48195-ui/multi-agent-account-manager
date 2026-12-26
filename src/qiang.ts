@@ -1296,12 +1296,39 @@ async function saveAccountEdit(): Promise<void> {
   }
 }
 
+/* 自定义确认弹窗（Tauri/WebView2 里原生 confirm 可能不弹或直接放行，危险操作统一用这个） */
+function confirmDialog(message: string, opts: { okText?: string; danger?: boolean } = {}): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const mask = document.createElement("div");
+    mask.id = "confirm-mask";
+    mask.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px";
+    const danger = opts.danger !== false;
+    mask.innerHTML = `<div role="dialog" aria-modal="true" style="width:min(420px,92vw);background:#ffffff;color:#111827;border:1px solid rgba(148,163,184,.35);border-radius:14px;padding:18px 20px;box-shadow:0 16px 48px rgba(0,0,0,.28);font-size:14px;line-height:1.7">
+      <div style="font-weight:600;font-size:15px;margin-bottom:8px">确认操作</div>
+      <div style="white-space:pre-wrap">${esc(message)}</div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+        <button type="button" id="confirm-cancel" style="padding:7px 14px;border-radius:9px;border:1px solid rgba(148,163,184,.45);background:transparent;color:#374151;font-size:13px;cursor:pointer">取消</button>
+        <button type="button" id="confirm-ok" style="padding:7px 14px;border-radius:9px;border:0;background:${danger ? "#dc2626" : "#2563eb"};color:#fff;font-size:13px;font-weight:600;cursor:pointer">${esc(opts.okText || "确认")}</button>
+      </div></div>`;
+    document.body.appendChild(mask);
+    const done = (v: boolean) => { try { mask.remove(); } catch { /* ignore */ } resolve(v); };
+    mask.querySelector("#confirm-cancel")?.addEventListener("click", (e) => { e.stopPropagation(); done(false); });
+    mask.querySelector("#confirm-ok")?.addEventListener("click", (e) => { e.stopPropagation(); done(true); });
+    mask.addEventListener("click", (e) => { if (e.target === mask) done(false); });
+    document.addEventListener("keydown", function onKey(ev: KeyboardEvent) {
+      if (!document.body.contains(mask)) { document.removeEventListener("keydown", onKey); return; }
+      if (ev.key === "Escape") { document.removeEventListener("keydown", onKey); done(false); }
+    });
+  });
+}
+
 /* 删除号：同步删除上号器 profile、QiangAI 分配/绑定、本地登录环境 */
 async function deleteAccount(id: string): Promise<void> {
   if (state.user?.role !== "admin") return toast("只有管理员可以删除账号");
   const w = state.windows.find(x => x.id === id);
   const label = w?.alias || w?.email || id;
-  if (!confirm(`确认删除 ${label}？将同步删除上号器里的号、浏览器环境和本地登录数据，不可恢复。`)) return;
+  const okDel = await confirmDialog(`确认删除 ${label}？\n将同步删除上号器里的号、浏览器环境和本地登录数据，不可恢复。`, { okText: "确认删除" });
+  if (!okDel) return;
   const uuid = localUuidFor(id);
   hideNativeViews();
   try {
@@ -1852,7 +1879,8 @@ async function saveWorkEdit(): Promise<void> {
 async function deleteWork(id: string): Promise<void> {
   const w = state.works.find((x) => x.id === id);
   if (!w) return;
-  if (!window.confirm(`删除「${w.name}」？删除后不可恢复（任务中心对应记录也会删除）。`)) return;
+  const okWork = await confirmDialog(`删除「${w.name}」？\n删除后不可恢复（任务中心对应记录也会删除）。`, { okText: "确认删除" });
+  if (!okWork) return;
   try {
     await api("/api/assets/" + id, "DELETE");
     state.works = state.works.filter((x) => x.id !== id);
